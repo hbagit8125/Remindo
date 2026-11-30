@@ -13,6 +13,7 @@ import { field, label } from "@/components/app/ReminderEditor";
 import { ACCOUNT_META, type Account, type AccountKind, type Due, type Goal } from "@/components/types";
 import { formatINR } from "@/lib/money";
 import { AutopayList } from "@/components/app/Autopay";
+import { openSelfTransfer } from "@/components/app/SelfTransfer";
 import { HideAmountsButton } from "@/components/app/HideAmounts";
 
 
@@ -138,6 +139,10 @@ export function AccountsScreen() {
             )}
           </div>
 
+          <button onClick={() => openSelfTransfer()} className={clsx(ghostBtn, "-mt-2 mb-5 flex w-full items-center justify-center gap-2")}>
+            <ArrowLeftRight className="h-4 w-4" /> Self transfer
+            <span className="font-normal text-muted">· accounts, cards &amp; savings</span>
+          </button>
           {cards.length > 0 && (
             <Section title="Credit cards">
               <div className="grid gap-3">
@@ -172,14 +177,6 @@ export function AccountsScreen() {
             {!money.length && <p className="mt-2 px-1 text-sm text-muted">Add the bank account you pay your card bills from.</p>}
           </Section>
           <AutopayList kind="emi" />
-          {accounts.length >= 2 && (
-            <button
-              onClick={() => open({ mode: "expense", value: { type: "transfer", amount: 0, category: "Transfer", date: today, accountId: accounts[0].id, toAccountId: accounts[1].id } })}
-              className={clsx(ghostBtn, "flex w-full items-center justify-center gap-2")}
-            >
-              <ArrowLeftRight className="h-4 w-4" /> Move money between accounts
-            </button>
-          )}
           <p className="mt-4 text-xs text-muted">
             Pick the card as the account when you spend with it. Paying the bill is a move from your bank to the card, so it never counts as spending twice. If a balance drifts from your bank app, edit the account and correct it.
           </p>

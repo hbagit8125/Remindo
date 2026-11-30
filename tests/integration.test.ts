@@ -1355,6 +1355,43 @@ async function main() {
     assert.equal((await SV4.getSaving(atom.id))!.valuePaise, 230900, "fund keeps it");
   }
 
+  // ---------------------------------------------------------------- Self transfer
+  {
+    const SV5 = await import("../src/lib/savings");
+    const U5 = await import("../src/lib/undo");
+    const MP8 = await import("../src/lib/moneyplus");
+    const ACR4 = await import("../src/app/api/accounts/route");
+    const mk = async (name: string, open: number) => (await (await ACR4.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name, kind: "bank", openingBalance: open }) }))).json()).account;
+    const a = await mk("QA ST A", 10000);
+    const b = await mk("QA ST B", 0);
+    const s1 = await SV5.createSaving({ name: "QA ST fund", kind: "mutual_fund", startAmount: 5000 });
+    const s2 = await SV5.createSaving({ name: "QA ST gold", kind: "gold" });
+    const bal = async (id: string) => (await MP8.listAccounts()).find((x) => x.id === id)!.balancePaise;
+    const val = async (id: string) => (await SV5.getSaving(id))!.valuePaise;
+    const spend0 = (await db().select().from(transactions).where(eq(transactions.type, "expense"))).length;
+    const day = local(0).date;
+    await SV5.selfTransfer({ from: { kind: "account", id: a.id }, to: { kind: "account", id: b.id }, amount: 3000, date: day });
+    assert.equal(await bal(a.id), 700000);
+    assert.equal(await bal(b.id), 300000);
+    await SV5.selfTransfer({ from: { kind: "account", id: b.id }, to: { kind: "saving", id: s1.id }, amount: 1000, date: day });
+    assert.equal(await bal(b.id), 200000);
+    assert.equal(await val(s1.id), 600000);
+    await SV5.selfTransfer({ from: { kind: "saving", id: s1.id }, to: { kind: "account", id: a.id }, amount: 500, date: day });
+    assert.equal(await val(s1.id), 550000);
+    assert.equal(await bal(a.id), 750000);
+    const { undoId } = await U5.track(() => SV5.selfTransfer({ from: { kind: "saving", id: s1.id }, to: { kind: "saving", id: s2.id }, amount: 2000, date: day }));
+    assert.equal(await val(s1.id), 350000);
+    assert.equal(await val(s2.id), 200000);
+    assert.equal((await SV5.getSaving(s2.id))!.investedPaise, 200000, "counts as money put in");
+    await assert.rejects(() => SV5.selfTransfer({ from: { kind: "saving", id: s2.id }, to: { kind: "account", id: a.id }, amount: 99999, date: day }), /Only/);
+    await assert.rejects(() => SV5.selfTransfer({ from: { kind: "account", id: a.id }, to: { kind: "account", id: a.id }, amount: 1, date: day }), /different/);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.type, "expense"))).length, spend0, "never spending");
+    // One Undo puts a saving → saving move back on both sides.
+    await U5.undoActivity(undoId!);
+    assert.equal(await val(s1.id), 550000);
+    assert.equal(await val(s2.id), 0);
+  }
+
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);
 }
 
