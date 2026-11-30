@@ -173,6 +173,75 @@ async function insertDues(items: DueInput[], now: Date) {
   return out;
 }
 
+/** Tie an income/expense entry to a debt: start a new one from it, or count it against one already open. */
+export const debtLinkSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("create"),
+    person: z.string().trim().min(1).max(60),
+    /** Part of the entry that's owed (default: all of it). */
+    amount: z.coerce.number().positive().max(100_000_000).nullish(),
+    note: z.string().trim().max(200).nullish(),
+  }),
+  z.object({ action: z.literal("settle"), dueId: z.string().min(1) }),
+]);
+export type DebtLink = z.infer<typeof debtLinkSchema>;
+
+/** Why this link can't be made (checked before anything is saved), or null if it's fine. */
+export async function checkDebtLink(type: string, amount: number, link: DebtLink): Promise<string | null> {
+  if (type !== "expense" && type !== "income") return "Only expenses and income can be linked to a debt";
+  if (link.action === "create") return link.amount && link.amount > amount ? "The debt can't be more than the entry" : null;
+  const [d] = await db().select().from(dues).where(eq(dues.id, link.dueId));
+  if (!d || d.settledAt) return "That debt is already settled";
+  if (d.direction !== (type === "expense" ? "i_owe" : "they_owe")) {
+    return type === "expense" ? `${d.person} owes you — log their payback as income` : `You owe ${d.person} — log paying them as an expense`;
+  }
+  return null;
+}
+
+type TxLike = { id: string; type: string; amountPaise: number; note: string | null; category: string };
+
+/**
+ * An expense → "X owes me for this" (new) or "paying back X" (existing i_owe).
+ * An income → "borrowed from X" (new) or "X paid me back" (existing they_owe).
+ * The entry itself is the payment, so settling never logs a second entry.
+ * A smaller payment than the debt just lowers what's left.
+ */
+export async function linkDebt(tx: TxLike, link: DebtLink, now = new Date()) {
+  if (tx.type !== "expense" && tx.type !== "income") throw new Error("Only expenses and income can be linked to a debt");
+  if (link.action === "create") {
+    const paise = link.amount ? toPaise(link.amount) : tx.amountPaise;
+    if (paise > tx.amountPaise) throw new Error("The debt can't be more than the entry");
+    const [d] = await createDues(
+      [{ person: link.person, direction: tx.type === "expense" ? "they_owe" : "i_owe", amount: paise / 100, note: link.note || tx.note || tx.category }],
+      now,
+    );
+    return { due: d, created: true, leftPaise: d.amountPaise };
+  }
+  const [d] = await db().select().from(dues).where(eq(dues.id, link.dueId));
+  if (!d || d.settledAt) throw new Error("That debt is already settled");
+  const want = tx.type === "expense" ? "i_owe" : "they_owe";
+  if (d.direction !== want) throw new Error(tx.type === "expense" ? `${d.person} owes you — log their payback as income` : `You owe ${d.person} — log paying them as an expense`);
+  if (tx.amountPaise >= d.amountPaise) {
+    await settleDue(d.id, { log: false }, now);
+    return { due: d, created: false, leftPaise: 0 };
+  }
+  const left = d.amountPaise - tx.amountPaise;
+  const undo = await import("./undo");
+  await undo.recorded({ title: `Part payment ${undo.money(tx.amountPaise)} · ${d.person}`, kind: "edit", ref: `due:${d.id}` }, async (rec) => {
+    rec(await undo.snap("dues", [d.id]));
+    rec(await undo.snap("reminders", [d.reminderId]));
+    await db().update(dues).set({ amountPaise: left }).where(eq(dues.id, d.id));
+    if (d.reminderId) {
+      const { reminders } = await import("@/db");
+      await db()
+        .update(reminders)
+        .set({ title: d.direction === "they_owe" ? `Collect ${formatINR(left)} from ${d.person}` : `Pay back ${d.person} ${formatINR(left)}`, updatedAt: new Date() })
+        .where(eq(reminders.id, d.reminderId));
+    }
+  });
+  return { due: { ...d, amountPaise: left }, created: false, leftPaise: left };
+}
+
 export async function listDues() {
   const rows = await db().select().from(dues).orderBy(desc(dues.createdAt));
   const open = rows.filter((r) => !r.settledAt);

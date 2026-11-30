@@ -8,6 +8,7 @@ import { useToast } from "./toast";
 import { ReminderEditor } from "./ReminderEditor";
 import { blankSplit, previewSplit, SplitEditor, SplitToggle, type SplitValue } from "./SplitEditor";
 import { ExpenseEditor } from "./ExpenseEditor";
+import { blankDebt, DebtLink, debtError, debtPayload, type DebtValue } from "./DebtLink";
 import { TaskEditor } from "./TaskEditor";
 import { categoryMeta, type DueInput, type Favourite, type FavouriteSuggestion, type ReminderInput, type TaskInput, type TransactionInput } from "../types";
 import { field, label } from "./ReminderEditor";
@@ -974,6 +975,7 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
   const [value, setValue] = useState<TransactionInput>(initial || blankExpense());
   const [splitOn, setSplitOn] = useState(Boolean(startSplit));
   const [split, setSplit] = useState<SplitValue>(blankSplit());
+  const [debt, setDebt] = useState<DebtValue>(blankDebt());
   const splitPreview = previewSplit(value.amount, split);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -1014,8 +1016,23 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
         close();
         return;
       }
-      if (id) await api(`/api/transactions/${id}`, { method: "PATCH", json: value });
-      else await api("/api/transactions", { method: "POST", json: { items: [value] } });
+      const debtBad = debtError(value.type, value.amount, debt);
+      if (debtBad) throw new Error(debtBad);
+      const debtBody = debtPayload(value.type, debt);
+      type Linked = { debt: { due: { person: string }; created: boolean; leftPaise: number } | null };
+      const res = id
+        ? await api<Linked>(`/api/transactions/${id}`, { method: "PATCH", json: { ...value, debt: debtBody } })
+        : await api<Linked>("/api/transactions", { method: "POST", json: { items: [value], debt: debtBody } });
+      const linked = res?.debt;
+      const debtNote = !linked
+        ? ""
+        : linked.created
+          ? value.type === "expense"
+            ? ` · ${linked.due.person} owes you ${formatINR(linked.leftPaise)}`
+            : ` · you owe ${linked.due.person} ${formatINR(linked.leftPaise)}`
+          : linked.leftPaise > 0
+            ? ` · ${formatINR(linked.leftPaise)} left with ${linked.due.person}`
+            : ` · settled with ${linked.due.person}`;
       if (asFavourite && !id) {
         const { date: _date, ...payload } = value;
         void _date;
@@ -1026,14 +1043,15 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
       }
       toast({
         message: id
-          ? "Entry updated"
-          : `${value.type === "income" ? "Income" : value.type === "transfer" ? "Transfer" : "Expense"} added · ${formatINR(Math.round(value.amount * 100))}`,
+          ? `Entry updated${debtNote}`
+          : `${value.type === "income" ? "Income" : value.type === "transfer" ? "Transfer" : "Expense"} added · ${formatINR(Math.round(value.amount * 100))}${debtNote}`,
       });
       refreshAll();
       if (more) {
         // Next entry: same type, date and "paid with"; fresh amount, note and shop.
         setValue({ ...blankExpense(), type: value.type, date: value.date, accountId: value.accountId, toAccountId: value.toAccountId, method: value.method, category: value.type === "expense" ? blankExpense().category : value.category });
         setAsFavourite(false);
+        setDebt(blankDebt());
         setAdded((n) => n + 1);
         setFormKey((k) => k + 1);
         setErr("");
@@ -1079,6 +1097,11 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
           ) : (
             <SplitToggle on={false} onToggle={() => setSplitOn(true)} />
           )}
+        </div>
+      )}
+      {(value.type === "expense" || value.type === "income") && !splitOn && (
+        <div className="mt-3">
+          <DebtLink type={value.type} total={value.amount} value={debt} onChange={(v) => { setDebt(v); setErr(""); }} />
         </div>
       )}
       {!id && value.type !== "transfer" && !splitOn && (

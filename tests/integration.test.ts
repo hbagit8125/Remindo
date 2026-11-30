@@ -1392,6 +1392,80 @@ async function main() {
     assert.equal(await val(s2.id), 0);
   }
 
+  // ---------------------------------------------------------------- Payments ↔ debts
+  {
+    const MP9 = await import("../src/lib/moneyplus");
+    const U9 = await import("../src/lib/undo");
+    const TR9 = await import("../src/app/api/transactions/route");
+    const TID9 = await import("../src/app/api/transactions/[id]/route");
+    const day = local(0).date;
+    const post = (body: unknown) => TR9.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }));
+    const exp = (amount: number, note: string) => ({ type: "expense", amount, category: "Food", note, date: day });
+    const inc = (amount: number, note: string) => ({ type: "income", amount, category: "Other", note, date: day });
+    const due = async (id: string) => (await db().select().from(dues).where(eq(dues.id, id)))[0];
+
+    // Expense → "QA Nimmi owes me for this" (part of it).
+    const r1 = await post({ items: [exp(900, "QA debt dinner")], debt: { action: "create", person: "QA Nimmi", amount: 300 } });
+    const j1 = await r1.json();
+    assert.equal(j1.debt.created, true);
+    const d1 = await due(j1.debt.due.id);
+    assert.equal(d1.direction, "they_owe");
+    assert.equal(d1.amountPaise, 30000);
+    assert.equal(d1.note, "QA debt dinner");
+    assert.ok(d1.reminderId, "collect reminder");
+    // One Undo removes both the entry and the debt.
+    await U9.undoActivity(r1.headers.get("x-undo-id")!);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, j1.created[0].id))).length, 0);
+    assert.equal((await db().select().from(dues).where(eq(dues.id, d1.id))).length, 0, "debt undone with the entry");
+
+    // Income → "borrowed from QA Ravi".
+    const j2 = await (await post({ items: [inc(2000, "QA loan")], debt: { action: "create", person: "QA Ravi" } })).json();
+    const owe = await due(j2.debt.due.id);
+    assert.equal(owe.direction, "i_owe");
+    assert.equal(owe.amountPaise, 200000);
+
+    // Part payback as an expense → ₹1,500 left, reminder title follows.
+    const txCount = (await db().select().from(transactions)).length;
+    const r3 = await post({ items: [exp(500, "QA part payback")], debt: { action: "settle", dueId: owe.id } });
+    const j3 = await r3.json();
+    assert.equal(j3.debt.leftPaise, 150000);
+    assert.equal((await due(owe.id)).amountPaise, 150000);
+    assert.equal((await due(owe.id)).settledAt, null);
+    assert.match((await db().select().from(reminders).where(eq(reminders.id, owe.reminderId!)))[0].title, /1,500/);
+    assert.equal((await db().select().from(transactions)).length, txCount + 1, "no extra payback entry");
+    await U9.undoActivity(r3.headers.get("x-undo-id")!);
+    assert.equal((await due(owe.id)).amountPaise, 200000, "undo restores the full debt");
+    assert.match((await db().select().from(reminders).where(eq(reminders.id, owe.reminderId!)))[0].title, /2,000/);
+
+    // Wrong direction is refused before anything is saved.
+    const before = (await db().select().from(transactions)).length;
+    const bad = await post({ items: [inc(100, "QA wrong way")], debt: { action: "settle", dueId: owe.id } });
+    assert.equal(bad.status, 400);
+    assert.equal((await db().select().from(transactions)).length, before);
+
+    // Full payback → settled, its reminder archived, still just one entry.
+    const r4 = await post({ items: [exp(2000, "QA full payback")], debt: { action: "settle", dueId: owe.id } });
+    assert.equal((await r4.json()).debt.leftPaise, 0);
+    assert.ok((await due(owe.id)).settledAt, "settled");
+    assert.equal((await due(owe.id)).transactionId, null, "unsettle won't delete the user's entry");
+    assert.equal((await db().select().from(reminders).where(eq(reminders.id, owe.reminderId!)))[0].status, "archived");
+    assert.equal((await db().select().from(transactions)).length, before + 1);
+    await U9.undoActivity(r4.headers.get("x-undo-id")!);
+    assert.equal((await due(owe.id)).settledAt, null, "undo opens the debt again");
+    assert.equal((await db().select().from(transactions)).length, before, "and removes the entry");
+
+    // Linking an existing entry from the edit form: income settles what QA Sona owes.
+    const [sona] = await MP9.createDues([{ person: "QA Sona", direction: "they_owe", amount: 250 }]);
+    const j5 = await (await post({ items: [inc(250, "QA from Sona")] })).json();
+    const r5 = await TID9.PATCH(new Request("https://x", { method: "PATCH", body: JSON.stringify({ ...inc(250, "QA from Sona"), debt: { action: "settle", dueId: sona.id } }) }), {
+      params: Promise.resolve({ id: j5.created[0].id }),
+    });
+    assert.equal(r5.status, 200);
+    assert.ok((await due(sona.id)).settledAt, "settled from edit");
+    const refunds = await db().select().from(transactions).where(eq(transactions.category, "Refund"));
+    assert.ok(!refunds.some((t) => t.note?.includes("QA Sona")), "no duplicate Refund income");
+  }
+
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);
 }
 

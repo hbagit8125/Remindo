@@ -6,6 +6,7 @@ import { transactionInputSchema } from "@/lib/money";
 import { currentMonth, listTransactions } from "@/lib/finance";
 import { createTransactions } from "@/lib/create";
 import { withUndo } from "@/lib/undo-route";
+import { checkDebtLink, debtLinkSchema, linkDebt } from "@/lib/moneyplus";
 
 /** Transactions for a month (?month=YYYY-MM, default this month) plus categories used before. */
 export async function GET(req: Request) {
@@ -47,12 +48,17 @@ export async function GET(req: Request) {
   return NextResponse.json({ month, transactions: named, usedCategories: cats });
 }
 
-/** Add one or more: { items: TransactionInput[] } */
+/** Add one or more: { items: TransactionInput[], debt?: DebtLink } — `debt` ties the first entry to a debt. */
 export const POST = withUndo(async (req: Request) => {
   const parsed = z
-    .object({ items: z.array(transactionInputSchema).min(1).max(30) })
+    .object({ items: z.array(transactionInputSchema).min(1).max(30), debt: debtLinkSchema.nullish() })
     .safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid input" }, { status: 400 });
+  const debt = parsed.data.debt;
+  // Check before saving anything, so a bad pick doesn't leave a half-done entry.
+  const bad = debt ? await checkDebtLink(parsed.data.items[0].type, parsed.data.items[0].amount, debt) : null;
+  if (bad) return NextResponse.json({ error: bad }, { status: 400 });
   const created = await createTransactions(parsed.data.items);
-  return NextResponse.json({ created });
+  const linked = debt && created[0] ? await linkDebt(created[0], debt) : null;
+  return NextResponse.json({ created, debt: linked });
 });
