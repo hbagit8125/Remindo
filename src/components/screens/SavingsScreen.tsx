@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { clsx } from "clsx";
-import { ArrowDownLeft, ArrowUpRight, Loader2, Pencil, PiggyBank, Plus, RefreshCw, Sparkles, Trash2, TrendingDown, TrendingUp, Unlink } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Loader2, Pencil, PiggyBank, Plus, RefreshCw, Sparkles, Trash2, TrendingDown, TrendingUp, Unlink } from "lucide-react";
 import { useToast } from "@/components/app/toast";
 import { api, refreshAll, useData, useHidden } from "@/components/app/client";
 import { Empty, PageTitle, Section, SkeletonList, useUndoDelete } from "@/components/app/rows";
@@ -13,6 +13,7 @@ import { ACCOUNT_META, type Account } from "@/components/types";
 import { formatINR } from "@/lib/money";
 import { MARKET_KINDS, SAVING_KINDS, type SavingKind } from "@/lib/savings-kinds";
 import { AutopayList } from "@/components/app/Autopay";
+import { openSelfTransfer } from "@/components/app/SelfTransfer";
 import { HideAmountsButton } from "@/components/app/HideAmounts";
 
 type Totals = { inPaise: number; outPaise: number; growthPaise: number; valuePaise: number; investedPaise: number; returnPct: number | null };
@@ -101,6 +102,10 @@ export function SavingsScreen() {
               </div>
             </div>
           </div>
+          <button onClick={() => openSelfTransfer()} className={clsx(ghostBtn, "-mt-2 mb-5 flex w-full items-center justify-center gap-2")}>
+            <ArrowLeftRight className="h-4 w-4" /> Self transfer
+            <span className="font-normal text-muted">· between savings &amp; accounts</span>
+          </button>
           <Section title="Your savings">
             <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
               {list.map((s) => {
@@ -219,6 +224,15 @@ function SavingDetail({ id, onClose, onEdit }: { id: string; onClose: () => void
             ))}
           </div>
 
+          <button
+            onClick={() => {
+              onClose();
+              openSelfTransfer({ from: { kind: "saving", id: s.id } });
+            }}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-sm font-medium text-indigo-500 hover:bg-raised"
+          >
+            <ArrowLeftRight className="h-4 w-4" /> Move to another saving or account
+          </button>
           <div className="mt-5">
             <AutopayList kind="sip" savingId={s.id} />
           </div>

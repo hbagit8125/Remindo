@@ -10,6 +10,7 @@ import { LocationWatcher } from "./LocationWatcher";
 import { refreshAll } from "./client";
 import { SearchOverlay } from "./SearchOverlay";
 import { HideAmountsButton } from "./HideAmounts";
+import { SelfTransferHost } from "./SelfTransfer";
 import type { SheetMode } from "./AddSheet";
 import { SheetProvider, useSheet } from "./AddSheet";
 import { ToastProvider } from "./toast";
@@ -28,6 +29,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <SheetProvider>
         <Frame>{children}</Frame>
         <SplitDetailHost />
+        <SelfTransferHost />
       </SheetProvider>
     </ToastProvider>
   );

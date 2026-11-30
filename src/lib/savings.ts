@@ -370,3 +370,60 @@ export async function unlinkEntry(id: string) {
     return { ...e, transactionId: null };
   });
 }
+
+// ------------------------------------------------------------- self transfer
+
+export const endpointSchema = z.object({ kind: z.enum(["account", "saving"]), id: z.string().uuid() });
+export const selfTransferSchema = z.object({
+  from: endpointSchema,
+  to: endpointSchema,
+  amount: z.coerce.number().positive().max(1_000_000_000),
+  date: isoDay(),
+  note: z.string().trim().max(200).nullish(),
+});
+export type SelfTransfer = z.infer<typeof selfTransferSchema>;
+
+/**
+ * Move your own money: account ⇄ account (incl. paying a card), account ⇄ saving, saving → saving.
+ * Never counted as spending or income. One History entry, so one Undo puts it all back.
+ */
+export async function selfTransfer(t: SelfTransfer) {
+  if (t.from.kind === t.to.kind && t.from.id === t.to.id) throw new Error("Pick two different places");
+  const { accounts } = await import("@/db");
+  const name = async (e: SelfTransfer["from"]) => {
+    if (e.kind === "account") {
+      const [a] = await db().select().from(accounts).where(eq(accounts.id, e.id));
+      if (!a || a.archived) throw new Error("That account no longer exists");
+      return { name: a.name, saving: null as Saving | null };
+    }
+    const [s] = await db().select().from(savings).where(eq(savings.id, e.id));
+    if (!s || s.archived) throw new Error("That saving no longer exists");
+    return { name: s.name, saving: s };
+  };
+  const from = await name(t.from);
+  const to = await name(t.to);
+  const u = await import("./undo");
+  const amt = `₹${t.amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  return u.recorded({ title: `Moved ${amt} from ${from.name} to ${to.name}`, kind: "add" }, async (rec) => {
+    const note = t.note || null;
+    if (t.from.kind === "account" && t.to.kind === "account") {
+      const { createTransactions } = await import("./create");
+      const [tx] = await createTransactions([
+        { type: "transfer", amount: t.amount, category: "Transfer", note: note || `${from.name} → ${to.name}`, date: t.date, accountId: t.from.id, toAccountId: t.to.id },
+      ]);
+      return { transactionId: tx.id };
+    }
+    if (t.from.kind === "account" && to.saving) {
+      await addEntryInner(to.saving, { type: "deposit", amount: t.amount, date: t.date, note: note || `From ${from.name}`, accountId: t.from.id }, rec);
+      return {};
+    }
+    if (from.saving && t.to.kind === "account") {
+      await addEntryInner(from.saving, { type: "withdraw", amount: t.amount, date: t.date, note: note || `To ${to.name}`, accountId: t.to.id }, rec);
+      return {};
+    }
+    // Saving → saving: out of one, into the other (no bank in between).
+    await addEntryInner(from.saving!, { type: "withdraw", amount: t.amount, date: t.date, note: note || `Moved to ${to.name}` }, rec);
+    await addEntryInner(to.saving!, { type: "deposit", amount: t.amount, date: t.date, note: note || `Moved from ${from.name}` }, rec);
+    return {};
+  });
+}
