@@ -1466,6 +1466,83 @@ async function main() {
     assert.ok(!refunds.some((t) => t.note?.includes("QA Sona")), "no duplicate Refund income");
   }
 
+  // ---------------------------------------------------------------- Account entries + ticking debt reminders
+  {
+    const MPa = await import("../src/lib/moneyplus");
+    const Ua = await import("../src/lib/undo");
+    const SPa = await import("../src/lib/splits");
+    const Sa = await import("../src/lib/scheduler");
+    const OCC = await import("../src/app/api/occurrence/route");
+    const ACRa = await import("../src/app/api/accounts/route");
+    const day = local(0).date;
+    const mk = async (name: string, open: number) => (await (await ACRa.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name, kind: "bank", openingBalance: open }) }))).json()).account;
+    const bank = await mk("QA Stmt bank", 1000);
+    const other = await mk("QA Stmt other", 0);
+    const bal = async (id: string) => (await MPa.listAccounts()).find((x) => x.id === id)!.balancePaise;
+    const occ = (body: unknown) => OCC.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }));
+
+    // Statement: in, out, transfer out and in, newest first with the balance after each.
+    await createTransactions([
+      { type: "income", amount: 500, category: "Salary", date: day, accountId: bank.id },
+      { type: "expense", amount: 200, category: "Food", note: "QA stmt lunch", date: day, accountId: bank.id },
+      { type: "transfer", amount: 300, category: "Transfer", date: day, accountId: bank.id, toAccountId: other.id },
+      { type: "transfer", amount: 100, category: "Transfer", date: day, accountId: other.id, toAccountId: bank.id },
+    ]);
+    const st = JSON.parse(JSON.stringify(await MPa.accountEntries(bank.id)));
+    assert.equal(st.count, 4);
+    assert.equal(st.inPaise, 60000);
+    assert.equal(st.outPaise, 50000);
+    assert.equal(st.entries[0].balanceAfterPaise, await bal(bank.id), "latest balance matches the account");
+    assert.equal(st.entries.at(-1).balanceAfterPaise, 150000, "running balance from the opening");
+    assert.ok(st.entries.some((e: { otherAccountName: string; signedPaise: number }) => e.otherAccountName === "QA Stmt other" && e.signedPaise === -30000), "transfer out names the other side");
+    assert.equal(await MPa.accountEntries("00000000-0000-0000-0000-000000000000"), null);
+
+    // A "Collect ₹400 from P" reminder shows its debt in the agenda…
+    const [cd] = await MPa.createDues([{ person: "QA Tick Pooja", direction: "they_owe", amount: 400, remindOn: day }]);
+    const [rem] = await db().select().from(reminders).where(eq(reminders.id, cd.reminderId!));
+    const ag = await Sa.agenda(new Date(rem.dueAt.getTime() - 1000), new Date(rem.dueAt.getTime() + 1000));
+    assert.equal(ag.find((i) => i.reminderId === rem.id)?.debt?.dues[0].id, cd.id, "agenda carries the debt");
+    // …and ticking it with an account settles it, adds the income to that account and ticks the reminder.
+    const before = await bal(bank.id);
+    const r1 = await occ({ reminderId: rem.id, occurrenceAt: rem.dueAt.toISOString(), action: "done", settle: { accountId: bank.id } });
+    assert.equal((await r1.json()).settled, 1);
+    assert.equal(await bal(bank.id), before + 40000, "money landed in the picked account");
+    assert.ok((await db().select().from(dues).where(eq(dues.id, cd.id)))[0].settledAt, "debt settled");
+    assert.equal((await db().select().from(completions).where(eq(completions.reminderId, rem.id))).length, 1, "reminder ticked");
+    // One Undo puts it all back.
+    await Ua.undoActivity(r1.headers.get("x-undo-id")!);
+    assert.equal(await bal(bank.id), before);
+    assert.equal((await db().select().from(dues).where(eq(dues.id, cd.id)))[0].settledAt, null);
+    assert.equal((await db().select().from(completions).where(eq(completions.reminderId, rem.id))).length, 0, "tick undone");
+
+    // Split follow-up: settle only one of two people → reminder stays; the second closes it.
+    const sp = (await SPa.createSplit({ title: "QA tick split", amount: 900, category: "Food", date: day, paidBy: "me", method: "equal", people: [{ person: "me" }, { person: "QA Tick A" }, { person: "QA Tick B" }] }))!;
+    const [sr] = await db().select().from(reminders).where(eq(reminders.id, sp.reminderId!));
+    const ids = sp.dues.map((d) => d.id);
+    await occ({ reminderId: sr.id, occurrenceAt: sr.dueAt.toISOString(), action: "done", settle: { dueIds: [ids[0]], accountId: other.id } });
+    assert.equal((await db().select().from(completions).where(eq(completions.reminderId, sr.id))).length, 0, "someone still owes → not ticked");
+    assert.equal((await MPa.debtsForReminders([sr.id])).get(sr.id)?.dues.length, 1);
+    await occ({ reminderId: sr.id, occurrenceAt: sr.dueAt.toISOString(), action: "done", settle: { accountId: other.id } });
+    assert.equal((await MPa.debtsForReminders([sr.id])).get(sr.id), undefined, "all settled");
+    assert.equal(await bal(other.id), 20000 + 60000, "both paybacks in the picked account");
+
+    // Pay back (i_owe) from an account → expense on it.
+    const [owe] = await MPa.createDues([{ person: "QA Tick Hari", direction: "i_owe", amount: 150, remindOn: day }]);
+    const [or] = await db().select().from(reminders).where(eq(reminders.id, owe.reminderId!));
+    const b2 = await bal(bank.id);
+    await occ({ reminderId: or.id, occurrenceAt: or.dueAt.toISOString(), action: "done", settle: { accountId: bank.id } });
+    assert.equal(await bal(bank.id), b2 - 15000, "paid from the picked account");
+
+    // Done from Telegram/email: the debt is settled too (no account to pick there).
+    const [tg] = await MPa.createDues([{ person: "QA Tick Tele", direction: "they_owe", amount: 50, remindOn: day }]);
+    const [tr] = await db().select().from(reminders).where(eq(reminders.id, tg.reminderId!));
+    const [dl] = await db().insert(deliveries).values({ reminderId: tr.id, occurrenceAt: tr.dueAt, alertAt: tr.dueAt, dedupeKey: `qa-tick-${tr.id}` }).returning();
+    const { performAction: perform } = await import("../src/lib/actions");
+    assert.equal((await perform(dl.id, "done", "telegram")).title, "Settled");
+    assert.ok((await db().select().from(dues).where(eq(dues.id, tg.id)))[0].settledAt, "settled from telegram");
+    assert.ok((await db().select().from(transactions)).some((t) => t.note?.includes("QA Tick Tele") && t.category === "Refund"), "logged as received");
+  }
+
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);
 }
 
