@@ -43,6 +43,8 @@ export type AgendaItem = {
   snoozedUntil: string | null;
   amountPaise: number | null;
   paid: boolean;
+  /** Open debts behind a "Collect ₹X from P" / "Pay back P" / split reminder. */
+  debt?: { splitId: string | null; dues: { id: string; person: string; direction: "they_owe" | "i_owe"; amountPaise: number; note: string | null }[] } | null;
 };
 
 export type ReminderRow = {

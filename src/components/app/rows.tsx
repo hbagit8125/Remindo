@@ -7,6 +7,7 @@ import { api, dayKey, fmt, hideId, openSplit, refreshAll, relativeDay, TZ, unhid
 import { useToast } from "./toast";
 import { useSheet } from "./AddSheet";
 import { SwipeRow } from "./SwipeRow";
+import { openSettleDebt } from "./SettleDebt";
 import { categoryMeta, METHOD_LABEL, type AgendaItem, type ReminderInput, type ReminderRow, type Task, type Transaction } from "../types";
 import { formatINR } from "@/lib/money";
 
@@ -50,6 +51,8 @@ export function useReminderActions() {
 
   return {
     async done(i: AgendaItem) {
+      // Debt reminders ask which account the money came into / went out of, then settle.
+      if (i.debt?.dues.length) return openSettleDebt(i);
       const res = await post(i, "done");
       refreshAll();
       if (res.canLog) {
@@ -225,7 +228,7 @@ export function ReminderItem({ i, showDay, now }: { i: AgendaItem; showDay?: boo
   );
 }
 
-const txValue = (t: Transaction) => ({
+export const txValue = (t: Transaction) => ({
   type: t.type,
   amount: t.amountPaise / 100,
   category: t.category,

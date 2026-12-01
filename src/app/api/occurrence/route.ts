@@ -9,6 +9,10 @@ const schema = z.object({
   occurrenceAt: z.string().datetime(),
   action: z.enum(["done", "undo", "snooze", "log"]),
   minutes: z.number().int().min(1).max(60 * 24 * 7).optional(),
+  /** Debt reminders: which debts to settle (default all), and the account the money moved through. */
+  settle: z
+    .object({ dueIds: z.array(z.string()).max(50).nullish(), accountId: z.string().nullish(), log: z.boolean().default(true) })
+    .nullish(),
 });
 
 /** Done / undo / snooze for one occurrence, from the dashboard. */
@@ -18,6 +22,11 @@ export const POST = withUndo(async (req: Request) => {
   const { reminderId, action, minutes } = parsed.data;
   const occ = new Date(parsed.data.occurrenceAt);
 
+  if (action === "done" && parsed.data.settle) {
+    const { settleFromReminder } = await import("@/lib/moneyplus");
+    const res = await settleFromReminder(reminderId, occ, parsed.data.settle);
+    return NextResponse.json({ ok: true, canLog: null, ...res });
+  }
   if (action === "done") {
     const r = await completeOccurrence(reminderId, occ);
     // Bill reminders: let the app offer "Log ₹X as paid?"

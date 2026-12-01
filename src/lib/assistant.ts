@@ -286,9 +286,15 @@ export async function executeCommand(x: z.infer<typeof executeSchema>, now = new
   if (!r) return "Reminder not found";
   const occ = x.occurrenceAt ? new Date(x.occurrenceAt) : r.dueAt;
   switch (x.action) {
-    case "complete":
+    case "complete": {
+      const { debtsForReminders, settleFromReminder } = await import("./moneyplus");
+      if ((await debtsForReminders([r.id])).get(r.id)?.dues.length) {
+        await settleFromReminder(r.id, occ, { log: true });
+        return `“${r.title}” done and the debt settled (logged without an account — edit the entry to pick one)`;
+      }
       await completeOccurrence(r.id, occ);
       return `“${r.title}” marked done`;
+    }
     case "snooze": {
       const until = await snoozeOccurrence(r.id, occ, snoozeMinutes(x, now));
       return `Snoozed until ${until ? fmtLocal(until, until.getTime() - now.getTime() > 20 * 3600000 ? "EEE d MMM, h:mm a" : "h:mm a") : "later"}`;

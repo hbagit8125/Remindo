@@ -372,6 +372,8 @@ export type AgendaItem = {
   snoozedUntil: string | null;
   amountPaise: number | null;
   paid: boolean;
+  /** Set on "Collect ₹X from P" / "Pay back P" / split reminders that still have open debts. */
+  debt?: import("./moneyplus").ReminderDebt | null;
 };
 
 /** Occurrences between two instants, with done/snooze state. */
@@ -417,5 +419,7 @@ export async function agenda(from: Date, to: Date): Promise<AgendaItem[]> {
     if (paid.has(k)) i.paid = true;
     i.snoozedUntil = snoozeMap.get(k) ?? null;
   }
+  const debts = await import("./moneyplus").then((m) => m.debtsForReminders(ids)).catch(() => new Map());
+  for (const i of items) i.debt = debts.get(i.reminderId) ?? null;
   return items.sort((a, b) => a.occurrenceAt.localeCompare(b.occurrenceAt));
 }

@@ -44,6 +44,18 @@ async function performActionInner(deliveryId: string, act: ActionName, via: Via)
     if (already) {
       return { ok: true, title: "Already done", message: `"${r.title}" was already ticked off.`, canLog: r.amountPaise || undefined };
     }
+    // A debt reminder ("Collect ₹X from P"): settle the debt too. There's no way to pick the
+    // account from here, so the entry is logged without one (set it in the app).
+    const { debtsForReminders, settleFromReminder } = await import("./moneyplus");
+    const debt = (await debtsForReminders([r.id])).get(r.id);
+    if (debt?.dues.length) {
+      await settleFromReminder(r.id, d.occurrenceAt, { log: true }, via);
+      return {
+        ok: true,
+        title: "Settled",
+        message: `"${r.title}" is done and the debt is settled. It's logged without an account — open the entry in Remindo to pick which account the money went to or came from.`,
+      };
+    }
     await completeOccurrence(r.id, d.occurrenceAt, via);
     return {
       ok: true,

@@ -14,6 +14,8 @@ import { ACCOUNT_META, type Account, type AccountKind, type Due, type Goal } fro
 import { formatINR } from "@/lib/money";
 import { AutopayList } from "@/components/app/Autopay";
 import { openSelfTransfer } from "@/components/app/SelfTransfer";
+import { openSettleDebt } from "@/components/app/SettleDebt";
+import { AccountEntries } from "@/components/app/AccountEntries";
 import { HideAmountsButton } from "@/components/app/HideAmounts";
 
 
@@ -75,7 +77,9 @@ export function AccountsScreen() {
   const { open } = useSheet();
   const { data, loading } = useData<{ accounts: Account[] }>("/api/accounts");
   const [editing, setEditing] = useState<Partial<Account> | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const accounts = data?.accounts || [];
+  const viewed = accounts.find((a) => a.id === viewing);
   const money = accounts.filter((a) => a.kind !== "card");
   const cards = accounts.filter((a) => a.kind === "card");
   const total = money.reduce((s, a) => s + a.balancePaise, 0);
@@ -147,7 +151,7 @@ export function AccountsScreen() {
             <Section title="Credit cards">
               <div className="grid gap-3">
                 {cards.map((c) => (
-                  <CreditCard key={c.id} a={c} onEdit={() => setEditing(c)} onPay={() => payBill(c)} />
+                  <CreditCard key={c.id} a={c} onEdit={() => setEditing(c)} onOpen={() => setViewing(c.id)} onPay={() => payBill(c)} />
                 ))}
               </div>
             </Section>
@@ -165,7 +169,7 @@ export function AccountsScreen() {
           >
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {money.map((a) => (
-                <BalanceTile key={a.id} a={a} onOpen={() => setEditing(a)} />
+                <BalanceTile key={a.id} a={a} onOpen={() => setViewing(a.id)} />
               ))}
               <button
                 onClick={() => setEditing({ kind: "bank" })}
@@ -181,6 +185,16 @@ export function AccountsScreen() {
             Pick the card as the account when you spend with it. Paying the bill is a move from your bank to the card, so it never counts as spending twice. If a balance drifts from your bank app, edit the account and correct it.
           </p>
         </>
+      )}
+      {viewed && (
+        <AccountEntries
+          a={viewed}
+          onClose={() => setViewing(null)}
+          onEdit={() => {
+            setViewing(null);
+            setEditing(viewed);
+          }}
+        />
       )}
       {editing && <AccountForm initial={editing} banks={money} cards={cards} onClose={() => setEditing(null)} />}
     </div>
@@ -204,7 +218,7 @@ function BalanceTile({ a, onOpen }: { a: Account; onOpen: () => void }) {
       <span aria-hidden className={clsx("pointer-events-none absolute inset-0 bg-gradient-to-br to-transparent", TILE[a.kind] || TILE.bank)} />
       <span className="relative flex items-start justify-between">
         <span className="grid h-10 w-10 place-items-center rounded-2xl bg-surface/70 text-xl shadow-sm">{ACCOUNT_META[a.kind].emoji}</span>
-        <Pencil className="h-3.5 w-3.5 text-subtle" />
+        <span className="text-[11px] text-subtle">Entries ›</span>
       </span>
       <span className="relative min-w-0">
         <span className="block truncate text-sm font-medium">{a.name}</span>
@@ -219,13 +233,13 @@ const shortDay = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString("en
 const inDays = (n: number) => (n === 0 ? "today" : n === 1 ? "tomorrow" : n < 0 ? `${-n} day${n === -1 ? "" : "s"} late` : `in ${n} days`);
 
 /** One credit card: what you owe, limit used, this month's bill and a Pay button. */
-function CreditCard({ a, onEdit, onPay }: { a: Account; onEdit: () => void; onPay: () => void }) {
+function CreditCard({ a, onEdit, onOpen, onPay }: { a: Account; onEdit: () => void; onOpen: () => void; onPay: () => void }) {
   const c = a.card;
   const owe = c?.outstandingPaise ?? -a.balancePaise;
   const used = c?.usedPct ?? null;
   return (
     <div className="card overflow-hidden rounded-3xl">
-      <button onClick={onEdit} className="block w-full bg-gradient-to-br from-indigo-500/15 via-fuchsia-500/10 to-transparent px-4 pb-3 pt-4 text-left">
+      <button onClick={onOpen} className="block w-full bg-gradient-to-br from-indigo-500/15 via-fuchsia-500/10 to-transparent px-4 pb-3 pt-4 text-left">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate font-semibold">💳 {a.name}</p>
@@ -233,7 +247,7 @@ function CreditCard({ a, onEdit, onPay }: { a: Account; onEdit: () => void; onPa
           </div>
           <div className="text-right">
             <p className={clsx("text-xl font-semibold tabular-nums", owe > 0 && "text-rose-500", owe < 0 && "text-emerald-600 dark:text-emerald-400")}>{formatINR(Math.abs(owe))}</p>
-            <Pencil className="ml-auto mt-1 h-3.5 w-3.5 text-subtle" />
+            <span className="mt-1 block text-[11px] text-subtle">Entries ›</span>
           </div>
         </div>
         {c?.limitPaise ? (
@@ -663,7 +677,7 @@ export function DuesScreen() {
   const { undoable } = useToast();
   const { data, loading } = useData<{ open: Due[]; settled: Due[]; theyOwe: number; iOwe: number }>("/api/dues");
   const [adding, setAdding] = useState(false);
-  const { busy, run } = useSubmit();
+  const { busy } = useSubmit();
   const open = (data?.open || []).filter((d) => !hidden.has(d.id));
 
   const remove = (d: Due) => {
@@ -718,7 +732,7 @@ export function DuesScreen() {
                   <span className="font-semibold tabular-nums">{formatINR(d.amountPaise)}</span>
                   <button
                     disabled={busy}
-                    onClick={() => run(() => api(`/api/dues/${d.id}`, { method: "POST", json: { log: true } }), d.direction === "they_owe" ? "Settled · logged as received" : "Settled · logged as paid")}
+                    onClick={() => openSettleDebt({ dues: [d] })}
                     className="flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
                   >
                     <Check className="h-3.5 w-3.5" /> Settled

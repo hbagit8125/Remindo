@@ -1,5 +1,5 @@
 import { isoDay } from "./day";
-import { and, asc, desc, eq, gte, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, accounts, favourites, dues, goals, goalContributions, transactions, type Transaction } from "@/db";
 import { ACCOUNT_KINDS, formatINR, toPaise, transactionInputSchema, type TransactionInput } from "./money";
@@ -62,6 +62,41 @@ export async function listAccounts() {
     }
     return { ...a, balancePaise: bal, card: cards.get(a.id) ?? null };
   });
+}
+
+/**
+ * Everything that moved money in or out of one account, newest first, each with the
+ * balance right after it (so the list reads like a bank statement).
+ */
+export async function accountEntries(id: string, limit = 300) {
+  const [a] = await db().select().from(accounts).where(eq(accounts.id, id));
+  if (!a) return null;
+  const rows = await db()
+    .select()
+    .from(transactions)
+    .where(sql`${transactions.accountId} = ${id} or ${transactions.toAccountId} = ${id}`)
+    .orderBy(asc(transactions.date), asc(transactions.createdAt));
+  const names = new Map((await db().select({ id: accounts.id, name: accounts.name }).from(accounts)).map((x) => [x.id, x.name]));
+  let bal = a.openingBalancePaise;
+  let inPaise = 0;
+  let outPaise = 0;
+  const out = rows.map((t) => {
+    // A transfer into this account adds; everything else from it is income (+) or spending/moving out (−).
+    const incoming = t.type === "transfer" ? t.toAccountId === id && t.accountId !== id : t.type === "income";
+    const signed = incoming ? t.amountPaise : -t.amountPaise;
+    bal += signed;
+    if (signed > 0) inPaise += signed;
+    else outPaise -= signed;
+    const other = t.type === "transfer" ? (incoming ? t.accountId : t.toAccountId) : null;
+    return { ...t, signedPaise: signed, balanceAfterPaise: bal, otherAccountName: other ? names.get(other) ?? null : null };
+  });
+  return {
+    account: { id: a.id, name: a.name, kind: a.kind, openingBalancePaise: a.openingBalancePaise, balancePaise: bal },
+    inPaise,
+    outPaise,
+    count: out.length,
+    entries: out.reverse().slice(0, limit),
+  };
 }
 
 // ------------------------------------------------------------- favourites
@@ -240,6 +275,47 @@ export async function linkDebt(tx: TxLike, link: DebtLink, now = new Date()) {
     }
   });
   return { due: { ...d, amountPaise: left }, created: false, leftPaise: left };
+}
+
+export type ReminderDebt = { splitId: string | null; dues: { id: string; person: string; direction: "they_owe" | "i_owe"; amountPaise: number; note: string | null }[] };
+
+/** Open debts behind "Collect ₹X from P" / "Pay back P" / split follow-up reminders. */
+export async function debtsForReminders(ids: string[]) {
+  const out = new Map<string, ReminderDebt>();
+  if (!ids.length) return out;
+  const { splits } = await import("@/db");
+  const own = await db().select().from(dues).where(and(inArray(dues.reminderId, ids), isNull(dues.settledAt)));
+  const sp = await db().select({ id: splits.id, reminderId: splits.reminderId }).from(splits).where(inArray(splits.reminderId, ids));
+  const spDues = sp.length ? await db().select().from(dues).where(and(inArray(dues.splitId, sp.map((x) => x.id)), isNull(dues.settledAt))) : [];
+  const pick = (d: typeof dues.$inferSelect) => ({ id: d.id, person: d.person, direction: d.direction as "they_owe" | "i_owe", amountPaise: d.amountPaise, note: d.note });
+  for (const d of own) {
+    const cur = out.get(d.reminderId!) || { splitId: null, dues: [] };
+    cur.dues.push(pick(d));
+    out.set(d.reminderId!, cur);
+  }
+  for (const x of sp) {
+    const list = spDues.filter((d) => d.splitId === x.id).map(pick);
+    if (list.length && x.reminderId) out.set(x.reminderId, { splitId: x.id, dues: list });
+  }
+  return out;
+}
+
+/**
+ * Ticking a debt reminder: settle its debts (all, or the ones picked), logging the money
+ * in/out of the chosen account. The reminder is ticked only once nothing is left open.
+ */
+export async function settleFromReminder(reminderId: string, occurrenceAt: Date, opts: { dueIds?: string[] | null; accountId?: string | null; log?: boolean }, via: "app" | "telegram" | "email" | "push" = "app") {
+  const debt = (await debtsForReminders([reminderId])).get(reminderId);
+  const ids = debt ? debt.dues.filter((d) => !opts.dueIds || opts.dueIds.includes(d.id)).map((d) => d.id) : [];
+  for (const id of ids) await settleDue(id, { log: opts.log ?? true, accountId: opts.accountId || null });
+  const left = (await debtsForReminders([reminderId])).get(reminderId)?.dues.length || 0;
+  const { reminders, completions } = await import("@/db");
+  const [r] = await db().select().from(reminders).where(eq(reminders.id, reminderId));
+  if (!left && r) {
+    const [done] = await db().select().from(completions).where(and(eq(completions.reminderId, reminderId), eq(completions.occurrenceAt, occurrenceAt)));
+    if (!done) await import("./scheduler").then((m) => m.completeOccurrence(reminderId, occurrenceAt, via));
+  }
+  return { settled: ids.length, left };
 }
 
 export async function listDues() {

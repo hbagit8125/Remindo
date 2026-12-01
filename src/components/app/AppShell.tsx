@@ -11,6 +11,7 @@ import { refreshAll } from "./client";
 import { SearchOverlay } from "./SearchOverlay";
 import { HideAmountsButton } from "./HideAmounts";
 import { SelfTransferHost } from "./SelfTransfer";
+import { SettleDebtHost } from "./SettleDebt";
 import type { SheetMode } from "./AddSheet";
 import { SheetProvider, useSheet } from "./AddSheet";
 import { ToastProvider } from "./toast";
@@ -30,6 +31,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <Frame>{children}</Frame>
         <SplitDetailHost />
         <SelfTransferHost />
+        <SettleDebtHost />
       </SheetProvider>
     </ToastProvider>
   );

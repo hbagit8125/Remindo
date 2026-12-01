@@ -6,6 +6,7 @@ import { Check, ChevronRight, Loader2, Pencil, Plus, Split, Trash2, Users } from
 import { api, openSplit, refreshAll, SPLIT_EVENT, useData } from "@/components/app/client";
 import { Empty, PageTitle, Section, SkeletonList } from "@/components/app/rows";
 import { MoneyTabs } from "@/components/app/MoneyTabs";
+import { openSettleDebt } from "@/components/app/SettleDebt";
 import { useSheet } from "@/components/app/AddSheet";
 import { useToast } from "@/components/app/toast";
 import { field, label } from "@/components/app/ReminderEditor";
@@ -45,23 +46,15 @@ const ago = (iso: string) => {
 export function SplitsScreen() {
   const { data, loading } = useData<Overview>("/api/splits");
   const { open } = useSheet();
-  const { toast } = useToast();
   const [iou, setIou] = useState(false);
   const [groups, setGroups] = useState(false);
-  const [settling, setSettling] = useState<string | null>(null);
 
-  const settleUp = async (p: Person) => {
-    setSettling(p.person);
-    try {
-      await api("/api/dues/settle-person", { method: "POST", json: { person: p.person } });
-      toast({ message: p.net >= 0 ? `Settled up with ${p.person} · ${formatINR(p.theyOwe)} logged as paid back` : `Marked as paid to ${p.person}` });
-      refreshAll();
-    } catch (e) {
-      toast({ message: (e as Error).message, tone: "error" });
-    } finally {
-      setSettling(null);
-    }
-  };
+  // Ask which account the money went into / came from, then settle everything with them.
+  const settleUp = (p: Person) =>
+    openSettleDebt({
+      person: p.person,
+      dues: p.items.map((x) => ({ id: x.id, person: p.person, direction: x.direction as "they_owe" | "i_owe", amountPaise: x.amountPaise, note: x.title })),
+    });
 
   const people = data?.people || [];
   const splits = data?.splits || [];
@@ -126,11 +119,9 @@ export function SplitsScreen() {
                       className="grid h-8 w-8 place-items-center rounded-lg text-subtle hover:text-indigo-500"
                     />
                     <button
-                      disabled={settling === p.person}
                       onClick={() => settleUp(p)}
                       className="flex items-center gap-1 rounded-lg bg-raised px-2.5 py-1.5 text-xs font-semibold hover:bg-line disabled:opacity-50"
                     >
-                      {settling === p.person && <Loader2 className="h-3 w-3 animate-spin" />}
                       {p.net >= 0 ? "Settle up" : "Paid"}
                     </button>
                   </div>
@@ -229,11 +220,9 @@ function TickButton({ due, onChanged }: { due: Due; onChanged?: () => void }) {
         await api(`/api/dues/${due.id}`, { method: "PATCH", json: { settled: false } });
         toast({ message: `${displayName(due.person)} marked as not paid` });
       } else {
-        await api(`/api/dues/${due.id}`, { method: "POST", json: { log: true } });
-        toast({
-          message: due.direction === "they_owe" ? `${due.person} paid back ${formatINR(due.amountPaise)} · added as income` : `Marked as paid to ${due.person}`,
-          action: { label: "Undo", onClick: () => api(`/api/dues/${due.id}`, { method: "PATCH", json: { settled: false } }).then(() => (refreshAll(), onChanged?.())) },
-        });
+        // Ask which account it came into / went out of; the sheet settles it.
+        openSettleDebt({ dues: [due] });
+        return;
       }
       refreshAll();
       onChanged?.();
