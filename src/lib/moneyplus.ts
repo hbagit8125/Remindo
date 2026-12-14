@@ -99,6 +99,41 @@ export async function accountEntries(id: string, limit = 300) {
   };
 }
 
+/**
+ * Spending and income that isn't on any account, so it can't show up in a balance.
+ * `trackedFrom` is the day your first account was added: entries before it are already
+ * inside your starting balances, so putting them on an account would count them twice.
+ */
+export async function unassignedEntries() {
+  const rows = await db()
+    .select()
+    .from(transactions)
+    .where(and(isNull(transactions.accountId), isNull(transactions.toAccountId)))
+    .orderBy(desc(transactions.date), desc(transactions.createdAt));
+  const accs = await db().select({ id: accounts.id, createdAt: accounts.createdAt }).from(accounts);
+  const started = Object.fromEntries(accs.map((a) => [a.id, fmtLocal(a.createdAt, "yyyy-MM-dd")]));
+  const trackedFrom = Object.values(started).sort()[0] ?? null;
+  return { entries: rows, trackedFrom, started };
+}
+
+/** Put several entries on one account in one go (one Undo). */
+export async function assignAccount(ids: string[], accountId: string) {
+  const [acc] = await db().select().from(accounts).where(eq(accounts.id, accountId));
+  if (!acc) throw new Error("Account not found");
+  const undo = await import("./undo");
+  return undo.recorded({ title: `Put ${ids.length} ${ids.length === 1 ? "entry" : "entries"} on ${acc.name}`, kind: "edit" }, async (rec) => {
+    rec(await undo.snap("transactions", ids));
+    // Only entries still without an account (a transfer keeps its own sides).
+    const done = await db()
+      .update(transactions)
+      .set(acc.kind === "card" || acc.kind === "cash" ? { accountId, method: sql`coalesce(${transactions.method}, ${acc.kind})` } : { accountId })
+      .where(and(inArray(transactions.id, ids), isNull(transactions.accountId), isNull(transactions.toAccountId), sql`${transactions.type} <> 'transfer'`))
+      .returning({ id: transactions.id });
+    await import("./cards").then((m) => m.syncCardsFor([accountId])).catch(() => null);
+    return done.length;
+  });
+}
+
 // ------------------------------------------------------------- favourites
 
 export const favouriteInputSchema = z.object({
