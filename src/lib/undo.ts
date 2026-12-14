@@ -40,6 +40,7 @@ const TABLES = {
   savingEntries: T.savingEntries,
   autopays: T.autopays,
   autopayRuns: T.autopayRuns,
+  balanceChecks: T.balanceChecks,
 } satisfies Record<string, PgTable>;
 export type TableName = keyof typeof TABLES;
 

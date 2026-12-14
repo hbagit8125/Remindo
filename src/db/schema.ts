@@ -136,6 +136,22 @@ export const accounts = pgTable("accounts", {
 
 export type Account = typeof accounts.$inferSelect;
 
+/** "My bank app says ₹X on this day": each time you compare an account with the bank. */
+export const balanceChecks = pgTable("balance_checks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  /** The day the bank balance is for (end of that day). */
+  date: text("date").notNull(),
+  bankPaise: integer("bank_paise").notNull(),
+  /** What Remindo showed for that day when you checked. */
+  appPaise: integer("app_paise").notNull(),
+  /** An adjustment entry added to close the gap, if you chose that. */
+  adjustmentId: uuid("adjustment_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 /** One-tap entries like "Chai ₹20". payload is a TransactionInput without the date. */
 export const favourites = pgTable("favourites", {
   id: uuid("id").primaryKey().defaultRandom(),

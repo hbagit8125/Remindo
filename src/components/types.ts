@@ -146,6 +146,7 @@ export const CATEGORY_META: Record<string, { emoji: string; color: string }> = {
   Salary: { emoji: "💼", color: "#10b981" },
   Freelance: { emoji: "💻", color: "#22c55e" },
   Refund: { emoji: "↩️", color: "#14b8a6" },
+  Adjustment: { emoji: "⚖️", color: "#64748b" },
   Interest: { emoji: "📈", color: "#0ea5e9" },
   Gift: { emoji: "🎁", color: "#d946ef" },
 };

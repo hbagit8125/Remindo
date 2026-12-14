@@ -46,7 +46,7 @@ globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
 
 async function main() {
   const pg = new PGlite();
-  for (const file of ["drizzle/0000_init.sql", "drizzle/0001_expenses.sql", "drizzle/0002_notifications.sql", "drizzle/0003_tasks.sql", "drizzle/0004_money_plus.sql", "drizzle/0005_life.sql", "drizzle/0006_sync.sql", "drizzle/0007_splits.sql", "drizzle/0008_undo.sql", "drizzle/0009_credit_cards.sql", "drizzle/0010_savings.sql", "drizzle/0011_shared_card_limit.sql", "drizzle/0012_autopay.sql", "drizzle/0013_sip_frequency.sql", "drizzle/0014_savings_interest.sql"])
+  for (const file of ["drizzle/0000_init.sql", "drizzle/0001_expenses.sql", "drizzle/0002_notifications.sql", "drizzle/0003_tasks.sql", "drizzle/0004_money_plus.sql", "drizzle/0005_life.sql", "drizzle/0006_sync.sql", "drizzle/0007_splits.sql", "drizzle/0008_undo.sql", "drizzle/0009_credit_cards.sql", "drizzle/0010_savings.sql", "drizzle/0011_shared_card_limit.sql", "drizzle/0012_autopay.sql", "drizzle/0013_sip_frequency.sql", "drizzle/0014_savings_interest.sql", "drizzle/0015_balance_checks.sql"])
     for (const stmt of readFileSync(file, "utf8").split("--> statement-breakpoint")) await pg.exec(stmt);
   const schema = await import("../src/db/schema");
   (globalThis as Record<string, unknown>).__testDb = drizzle(pg, { schema });
@@ -1541,6 +1541,63 @@ async function main() {
     assert.equal((await perform(dl.id, "done", "telegram")).title, "Settled");
     assert.ok((await db().select().from(dues).where(eq(dues.id, tg.id)))[0].settledAt, "settled from telegram");
     assert.ok((await db().select().from(transactions)).some((t) => t.note?.includes("QA Tick Tele") && t.category === "Refund"), "logged as received");
+  }
+
+  // ---------------------------------------------------------------- Balance check
+  {
+    const RC = await import("../src/lib/reconcile");
+    const Ur = await import("../src/lib/undo");
+    const CHK = await import("../src/app/api/accounts/[id]/check/route");
+    const ACRr = await import("../src/app/api/accounts/route");
+    const acc = (await (await ACRr.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Check bank", kind: "bank", openingBalance: 1000 }) }))).json()).account;
+    const day = (n: number) => local(n * 1440).date;
+    const check = (body: unknown) => CHK.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id: acc.id }) });
+    await createTransactions([
+      { type: "income", amount: 500, category: "Salary", note: "QA chk salary", date: day(-5), accountId: acc.id },
+      { type: "expense", amount: 149, category: "Bills", note: "QA chk yt", date: day(-3), accountId: acc.id },
+      { type: "expense", amount: 149, category: "Bills", note: "QA chk yt", date: day(-2), accountId: acc.id },
+      { type: "expense", amount: 300, category: "Food", note: "QA chk dinner", date: day(-1), accountId: acc.id },
+      { type: "expense", amount: 75, category: "Food", note: "QA chk tea (no account)", date: day(0) },
+    ]);
+    // Remindo: 1000 + 500 − 149 − 149 − 300 = 902.
+    const m = await (await check({ bank: 902, date: day(0) })).json();
+    assert.equal(m.appPaise, 90200);
+    assert.equal(m.gapPaise, 0);
+    assert.ok(m.suggestions.some((s: { kind: string }) => s.kind === "duplicate"), "flags the twice-added entry even when it matches");
+    // As of an earlier day: only entries up to then.
+    assert.equal((await RC.analyzeBalance(acc.id, 0, day(-4)))!.appPaise, 150000);
+    // Bank shows 75 less → the tea with no account is exactly the gap.
+    const off = await RC.analyzeBalance(acc.id, 82700, day(0));
+    assert.equal(off!.gapPaise, 7500);
+    const un = off!.suggestions.find((s) => s.kind === "unassigned");
+    assert.ok(un && un.amountPaise === 7500, "points at the entry with no account");
+    // Bank shows 149 more → one YouTube entry (an expense the size of the gap) is suspect.
+    const dup = await RC.analyzeBalance(acc.id, 105100, day(0));
+    assert.ok(dup!.suggestions.some((s) => s.kind === "exact" && s.amountPaise === 14900));
+    // Bank shows 600 more → the 300 dinner saved as an expense instead of income? (off by 2×)
+    assert.ok((await RC.analyzeBalance(acc.id, 150200, day(0)))!.suggestions.some((s) => s.kind === "flipped"));
+    // Save as matched; later checks only look at entries after it.
+    const s1 = await check({ bank: 902, date: day(-1), save: true });
+    assert.equal(s1.status, 200);
+    assert.equal((await RC.lastMatch(acc.id))!.date, day(-1));
+    await createTransactions([{ type: "expense", amount: 50, category: "Food", note: "QA chk after", date: day(0), accountId: acc.id }]);
+    const after = await RC.analyzeBalance(acc.id, 85200, day(0));
+    assert.equal(after!.since, day(-1));
+    assert.equal(after!.sinceCount, 1);
+    // Can't find it → adjustment closes the gap (an expense when Remindo shows more).
+    const adj = await (await check({ bank: 800, date: day(0), save: true, adjust: true })).json();
+    assert.equal(adj.check.appPaise, 85200);
+    const [t] = await db().select().from(transactions).where(eq(transactions.id, adj.check.adjustmentId));
+    assert.equal(t.category, "Adjustment");
+    assert.equal(t.type, "expense");
+    assert.equal(t.amountPaise, 5200);
+    assert.equal((await RC.analyzeBalance(acc.id, 80000, day(0)))!.gapPaise, 0, "now matches");
+    // One Undo removes the check and the adjustment.
+    const adjRes = await check({ bank: 700, date: day(0), save: true, adjust: true });
+    const adj2 = await adjRes.json();
+    await Ur.undoActivity(adjRes.headers.get("x-undo-id")!);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, adj2.check.adjustmentId))).length, 0);
+    assert.equal((await RC.listChecks(acc.id)).length, 2);
   }
 
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);

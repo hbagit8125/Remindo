@@ -121,7 +121,7 @@ export async function categoryHint() {
 export async function normalizeCategory(raw: string | null | undefined, type: "expense" | "income" | "transfer") {
   if (type === "transfer") return "Transfer";
   const s = await load();
-  const known = [...DEFAULT_CATEGORIES, ...INCOME_CATEGORIES, ...s.custom.map((c) => c.name), "Refund"];
+  const known = [...DEFAULT_CATEGORIES, ...INCOME_CATEGORIES, ...s.custom.map((c) => c.name), "Refund", "Adjustment"];
   const clean = (raw || "").replace(/^\s*(expenses?|income|category)\s*:\s*/i, "").trim();
   return known.find((k) => k.toLowerCase() === clean.toLowerCase()) || "Other";
 }
