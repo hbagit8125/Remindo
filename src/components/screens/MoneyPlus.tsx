@@ -16,6 +16,7 @@ import { AutopayList } from "@/components/app/Autopay";
 import { openSelfTransfer } from "@/components/app/SelfTransfer";
 import { openSettleDebt } from "@/components/app/SettleDebt";
 import { AccountEntries } from "@/components/app/AccountEntries";
+import { UnassignedBanner } from "@/components/app/Unassigned";
 import { HideAmountsButton } from "@/components/app/HideAmounts";
 
 
@@ -147,6 +148,7 @@ export function AccountsScreen() {
             <ArrowLeftRight className="h-4 w-4" /> Self transfer
             <span className="font-normal text-muted">· accounts, cards &amp; savings</span>
           </button>
+          <UnassignedBanner accounts={accounts} />
           {cards.length > 0 && (
             <Section title="Credit cards">
               <div className="grid gap-3">

@@ -358,7 +358,7 @@ async function main() {
 
   const { favourites } = await import("../src/db");
   const [fav] = await db().insert(favourites).values({ label: "Chai ₹20", payload: { type: "expense", amount: 20, category: "Food", note: "Chai", method: "cash" } }).returning();
-  const favTx = await MP.logFavourite(fav.id);
+  const favTx = (await MP.logFavourite(fav.id))!.transaction!;
   assert.equal(favTx!.amountPaise, 2000);
   for (let i = 0; i < 3; i++) await createTransactions([{ type: "expense", amount: 40, category: "Transport", note: "Metro", date: todayKey }]);
   const sug = await MP.suggestFavourites();
@@ -1673,6 +1673,80 @@ async function main() {
     assert.ok([yt2.id].includes(m!.extra[0].id) || m!.extra[0].note === "Youtube premium");
     assert.equal(m!.bankAtEndPaise, 4665134);
     assert.equal(m!.appAtEndPaise, 610034 - 25000 - 14900 - 14900 + 4100000);
+  }
+
+  // ---------------------------------------------------------------- Entries without an account
+  {
+    const MPu = await import("../src/lib/moneyplus");
+    const Uu = await import("../src/lib/undo");
+    const UN = await import("../src/app/api/accounts/unassigned/route");
+    const ACRu = await import("../src/app/api/accounts/route");
+    const acc = (await (await ACRu.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Unassigned bank", kind: "bank", openingBalance: 0 }) }))).json()).account;
+    const cash = (await (await ACRu.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Unassigned cash", kind: "cash", openingBalance: 0 }) }))).json()).account;
+    const day = local(0).date;
+    const [a, b, t] = await createTransactions([
+      { type: "expense", amount: 120, category: "Food", note: "QA unassigned lunch", date: day },
+      { type: "income", amount: 50, category: "Other", note: "QA unassigned refund", date: day },
+      { type: "transfer", amount: 10, category: "Transfer", note: "QA unassigned transfer", date: day, toAccountId: acc.id },
+    ]);
+    const list = await MPu.unassignedEntries();
+    assert.ok(list.entries.some((e) => e.id === a.id) && list.entries.some((e) => e.id === b.id), "listed");
+    assert.ok(!list.entries.some((e) => e.id === t.id), "a transfer with one side set isn't 'missing'");
+    assert.equal(list.started[acc.id], day);
+    const bal = async (id: string) => (await MPu.listAccounts()).find((x) => x.id === id)!.balancePaise;
+    const before = await bal(acc.id);
+    const res = await UN.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ ids: [a.id, b.id, t.id], accountId: acc.id }) }));
+    assert.equal((await res.json()).updated, 2, "transfer left alone");
+    assert.equal(await bal(acc.id), before - 12000 + 5000, "balance now includes them");
+    assert.ok(!(await MPu.unassignedEntries()).entries.some((e) => e.id === a.id));
+    // One Undo takes them off again.
+    await Uu.undoActivity(res.headers.get("x-undo-id")!);
+    assert.equal(await bal(acc.id), before);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, a.id)))[0].accountId, null);
+    // Cash account fills in the method when there's none.
+    const [c] = await createTransactions([{ type: "expense", amount: 30, category: "Food", note: "QA unassigned tea", date: day }]);
+    await MPu.assignAccount([c.id], cash.id);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, c.id)))[0].method, "cash");
+    assert.equal((await UN.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ ids: [a.id], accountId: "00000000-0000-0000-0000-000000000000" }) }))).status, 400);
+  }
+
+  // ---------------------------------------------------------------- Duplicate warning
+  {
+    const MPd = await import("../src/lib/moneyplus");
+    const TRd = await import("../src/app/api/transactions/route");
+    const FVd = await import("../src/app/api/favourites/[id]/route");
+    const post = (body: unknown) => TRd.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }));
+    const day = (n: number) => local(n * 1440).date;
+    const yt = (d: string) => ({ type: "expense", amount: 149, category: "Bills", note: "QA dup Youtube", date: d });
+
+    assert.equal((await post({ items: [yt(day(-3))] })).status, 200);
+    // Same thing 3 days later → stopped with the look-alike.
+    const r1 = await post({ items: [yt(day(0))] });
+    assert.equal(r1.status, 409);
+    const j1 = await r1.json();
+    assert.equal(j1.duplicate.date, day(-3));
+    assert.equal(j1.duplicate.sameDay, false);
+    // "Add anyway" saves it.
+    assert.equal((await post({ items: [yt(day(0))], force: true })).status, 200);
+    // Same day is flagged even for things you log daily.
+    const lunch = (d: string) => ({ type: "expense" as const, amount: 72.29, category: "Food", note: "QA dup lunch", date: d });
+    for (const n of [-6, -5, -4, -3]) await createTransactions([lunch(day(n))]);
+    assert.equal((await post({ items: [lunch(day(0))] })).status, 200, "a habit (3+ in 30 days) isn't a duplicate on another day");
+    assert.equal((await post({ items: [lunch(day(0))] })).status, 409, "but twice the same day is");
+    // Different amount, note or account → fine.
+    assert.equal((await post({ items: [{ ...yt(day(0)), amount: 150 }] })).status, 200);
+    assert.equal((await post({ items: [{ ...yt(day(0)), note: "QA dup Netflix" }] })).status, 200);
+    // Several at once (from a prompt/statement) aren't checked here.
+    assert.equal((await post({ items: [yt(day(0)), yt(day(0))] })).status, 200);
+    // Favourite chip tapped twice → second tap asks.
+    const [fv] = await db().insert(favourites).values({ label: "QA dup chai", payload: { type: "expense", amount: 17, category: "Food", note: "QA dup chai" } }).returning();
+    const tap = (force?: boolean) => FVd.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ force }) }), { params: Promise.resolve({ id: fv.id }) });
+    assert.equal((await tap()).status, 200);
+    const again = await tap();
+    assert.equal(again.status, 409);
+    assert.equal((await again.json()).duplicate.sameDay, true);
+    assert.equal((await tap(true)).status, 200);
+    assert.equal(await MPd.findDuplicate({ type: "income", amount: 17, category: "Food", note: "QA dup chai", date: day(0) }), null, "income vs expense differ");
   }
 
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);

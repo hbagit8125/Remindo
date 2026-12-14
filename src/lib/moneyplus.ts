@@ -99,6 +99,41 @@ export async function accountEntries(id: string, limit = 300) {
   };
 }
 
+/**
+ * Spending and income that isn't on any account, so it can't show up in a balance.
+ * `trackedFrom` is the day your first account was added: entries before it are already
+ * inside your starting balances, so putting them on an account would count them twice.
+ */
+export async function unassignedEntries() {
+  const rows = await db()
+    .select()
+    .from(transactions)
+    .where(and(isNull(transactions.accountId), isNull(transactions.toAccountId)))
+    .orderBy(desc(transactions.date), desc(transactions.createdAt));
+  const accs = await db().select({ id: accounts.id, createdAt: accounts.createdAt }).from(accounts);
+  const started = Object.fromEntries(accs.map((a) => [a.id, fmtLocal(a.createdAt, "yyyy-MM-dd")]));
+  const trackedFrom = Object.values(started).sort()[0] ?? null;
+  return { entries: rows, trackedFrom, started };
+}
+
+/** Put several entries on one account in one go (one Undo). */
+export async function assignAccount(ids: string[], accountId: string) {
+  const [acc] = await db().select().from(accounts).where(eq(accounts.id, accountId));
+  if (!acc) throw new Error("Account not found");
+  const undo = await import("./undo");
+  return undo.recorded({ title: `Put ${ids.length} ${ids.length === 1 ? "entry" : "entries"} on ${acc.name}`, kind: "edit" }, async (rec) => {
+    rec(await undo.snap("transactions", ids));
+    // Only entries still without an account (a transfer keeps its own sides).
+    const done = await db()
+      .update(transactions)
+      .set(acc.kind === "card" || acc.kind === "cash" ? { accountId, method: sql`coalesce(${transactions.method}, ${acc.kind})` } : { accountId })
+      .where(and(inArray(transactions.id, ids), isNull(transactions.accountId), isNull(transactions.toAccountId), sql`${transactions.type} <> 'transfer'`))
+      .returning({ id: transactions.id });
+    await import("./cards").then((m) => m.syncCardsFor([accountId])).catch(() => null);
+    return done.length;
+  });
+}
+
 // ------------------------------------------------------------- favourites
 
 export const favouriteInputSchema = z.object({
@@ -111,12 +146,47 @@ export async function listFavourites() {
 }
 
 /** Log a favourite as today's entry. */
-export async function logFavourite(id: string, now = new Date()) {
+export async function logFavourite(id: string, now = new Date(), opts: { force?: boolean } = {}) {
   const [f] = await db().select().from(favourites).where(eq(favourites.id, id));
   if (!f) return null;
-  const [tx] = await createTransactions([{ ...(f.payload as Omit<TransactionInput, "date">), date: fmtLocal(now, "yyyy-MM-dd") }]);
-  return tx;
+  const input = { ...(f.payload as Omit<TransactionInput, "date">), date: fmtLocal(now, "yyyy-MM-dd") };
+  if (!opts.force) {
+    const duplicate = await findDuplicate(input);
+    if (duplicate) return { duplicate };
+  }
+  const [tx] = await createTransactions([input]);
+  return { transaction: tx };
 }
+
+const shiftDay = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+
+/**
+ * An entry that looks like the one about to be saved (same type and amount, same note —
+ * or same category when there's no note — on the same account), so a double tap or a
+ * re-entry can be caught. Same day always counts; within a week counts unless it's
+ * something you log all the time (3+ times in the last 30 days, e.g. daily lunch).
+ */
+export async function findDuplicate(t: { type: string; amount: number; note?: string | null; category: string; date: string; accountId?: string | null }) {
+  const paise = toPaise(t.amount);
+  const note = (t.note || "").trim().toLowerCase();
+  const rows = await db()
+    .select()
+    .from(transactions)
+    .where(and(eq(transactions.type, t.type), eq(transactions.amountPaise, paise), gte(transactions.date, shiftDay(t.date, -30)), lt(transactions.date, shiftDay(t.date, 2))));
+  const same = rows.filter(
+    (r) =>
+      (note ? (r.note || "").trim().toLowerCase() === note : !r.note && r.category.toLowerCase() === t.category.toLowerCase()) &&
+      (!t.accountId || !r.accountId || r.accountId === t.accountId),
+  );
+  if (!same.length) return null;
+  const sameDay = same.find((r) => r.date === t.date);
+  const week = same.filter((r) => r.date >= shiftDay(t.date, -7)).sort((a, b) => b.date.localeCompare(a.date));
+  const hit = sameDay ?? (same.length < 3 ? week[0] : undefined);
+  if (!hit) return null;
+  const [acc] = hit.accountId ? await db().select({ name: accounts.name }).from(accounts).where(eq(accounts.id, hit.accountId)) : [];
+  return { id: hit.id, date: hit.date, note: hit.note, category: hit.category, amountPaise: hit.amountPaise, type: hit.type, accountName: acc?.name ?? null, sameDay: !!sameDay };
+}
+export type Duplicate = NonNullable<Awaited<ReturnType<typeof findDuplicate>>>;
 
 /** Entries you log often (same note + amount, 3+ times in 60 days) that aren't favourites yet. */
 export async function suggestFavourites(now = new Date()) {
