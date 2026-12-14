@@ -4,6 +4,7 @@ import { Plus, Sparkles } from "lucide-react";
 import { api, refreshAll, useData } from "./client";
 import { useToast } from "./toast";
 import { useSheet } from "./AddSheet";
+import { describeDuplicate, duplicateOf } from "./DuplicateWarning";
 import { categoryMeta, type Favourite, type FavouriteSuggestion } from "../types";
 
 /** One-tap logging chips on Home, plus "make this a favourite?" suggestions. */
@@ -15,10 +16,17 @@ export function FavouritesStrip() {
   const sugg = (data?.suggestions || []).slice(0, 2);
   if (!favs.length && !sugg.length) return null;
 
-  async function log(f: Favourite) {
-    await api(`/api/favourites/${f.id}`, { method: "POST" });
-    refreshAll();
-    toast({ message: `Logged ${f.label}` });
+  async function log(f: Favourite, force = false) {
+    try {
+      await api(`/api/favourites/${f.id}`, { method: "POST", json: { force } });
+      refreshAll();
+      toast({ message: `Logged ${f.label}` });
+    } catch (e) {
+      const d = duplicateOf(e);
+      if (!d) return toast({ message: (e as Error).message, tone: "error" });
+      // A chip is easy to tap twice (or while scrolling): ask before logging it again.
+      toast({ message: `Not added: you already have ${describeDuplicate(d)}`, tone: "error", action: { label: "Add anyway", onClick: () => log(f, true) } });
+    }
   }
   async function remember(s: FavouriteSuggestion) {
     await api("/api/favourites", { method: "POST", json: { label: s.label, payload: s.payload } });
