@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { clsx } from "clsx";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CheckCircle2, ChevronDown, Pencil, Scale } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CheckCircle2, ChevronDown, FileUp, Pencil, Scale } from "lucide-react";
 import { BalanceCheck } from "./BalanceCheck";
+import { StatementImport } from "./StatementImport";
 import { useData } from "./client";
 import { useSheet } from "./AddSheet";
 import { txValue } from "./rows";
@@ -26,6 +27,7 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
   const [filter, setFilter] = useState<"all" | "in" | "out">("all");
   const [shut, setShut] = useState<Record<string, boolean>>({});
   const [checking, setChecking] = useState(false);
+  const [importing, setImporting] = useState(false);
   const card = a.kind === "card";
   const checks = data?.checks || [];
   const matched = checks.find((c) => c.bankPaise === c.appPaise || c.adjustmentId);
@@ -58,9 +60,14 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
           </div>
         </div>
         {data && data.account.openingBalancePaise !== 0 && <p className="mt-2 text-xs text-muted">Started at {formatINR(data.account.openingBalancePaise)}</p>}
-        <button onClick={() => setChecking(true)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 py-2.5 text-sm font-semibold text-white hover:bg-indigo-600">
-          <Scale className="h-4 w-4" /> Check with {card ? "card" : "bank"} app
-        </button>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button onClick={() => setChecking(true)} className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-500 py-2.5 text-sm font-semibold text-white hover:bg-indigo-600">
+            <Scale className="h-4 w-4" /> Check balance
+          </button>
+          <button onClick={() => setImporting(true)} className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-500/15 py-2.5 text-sm font-semibold text-indigo-600 hover:bg-indigo-500/25 dark:text-indigo-300">
+            <FileUp className="h-4 w-4" /> Statement
+          </button>
+        </div>
         {latest && (
           <p className={clsx("mt-2 flex items-center justify-center gap-1 text-xs", latest === matched ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400")}>
             {latest === matched ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
@@ -162,6 +169,7 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
           {data && data.count > data.entries.length && <p className="text-center text-xs text-muted">Showing the latest {data.entries.length} of {data.count}</p>}
         </div>
       )}
+      {importing && <StatementImport a={a} onClose={() => setImporting(false)} closeAll={onClose} />}
       {checking && <BalanceCheck a={a} onClose={() => setChecking(false)} closeAll={onClose} />}
     </Modal>
   );
