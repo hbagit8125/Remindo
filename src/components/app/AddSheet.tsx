@@ -8,6 +8,7 @@ import { useToast } from "./toast";
 import { ReminderEditor } from "./ReminderEditor";
 import { blankSplit, previewSplit, SplitEditor, SplitToggle, type SplitValue } from "./SplitEditor";
 import { ExpenseEditor } from "./ExpenseEditor";
+import { describeDuplicate, duplicateOf, DuplicateWarning, type Duplicate } from "./DuplicateWarning";
 import { blankDebt, DebtLink, debtError, debtPayload, type DebtValue } from "./DebtLink";
 import { TaskEditor } from "./TaskEditor";
 import { categoryMeta, type DueInput, type Favourite, type FavouriteSuggestion, type ReminderInput, type TaskInput, type TransactionInput } from "../types";
@@ -921,10 +922,17 @@ function QuickMoney({ onScanned }: { onScanned: (v: TransactionInput) => void })
       setScanning(false);
     }
   }
-  async function logFav(f: Favourite) {
-    await api(`/api/favourites/${f.id}`, { method: "POST" });
-    refreshAll();
-    toast({ message: `Logged ${f.label}` });
+  async function logFav(f: Favourite, force = false) {
+    try {
+      await api(`/api/favourites/${f.id}`, { method: "POST", json: { force } });
+      refreshAll();
+      toast({ message: `Logged ${f.label}` });
+    } catch (e) {
+      const d = duplicateOf(e);
+      if (!d) return toast({ message: (e as Error).message, tone: "error" });
+      // One tap is easy to repeat by accident: ask before logging it again.
+      toast({ message: `Not added: you already have ${describeDuplicate(d)}`, tone: "error", action: { label: "Add anyway", onClick: () => logFav(f, true) } });
+    }
   }
   const favs = data?.favourites || [];
   return (
@@ -976,6 +984,7 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
   const [splitOn, setSplitOn] = useState(Boolean(startSplit));
   const [split, setSplit] = useState<SplitValue>(blankSplit());
   const [debt, setDebt] = useState<DebtValue>(blankDebt());
+  const [dup, setDup] = useState<{ dup: Duplicate; more: boolean } | null>(null);
   const splitPreview = previewSplit(value.amount, split);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -985,8 +994,9 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
   const { data } = useData<{ usedCategories: { category: string; type: string }[] }>("/api/transactions");
   const extra = (data?.usedCategories || []).filter((c) => c.type === value.type).map((c) => c.category);
 
-  async function save(more = false) {
+  async function save(more = false, force = false) {
     setSaving(true);
+    setDup(null);
     try {
       if (value.type === "transfer" && (!value.accountId || !value.toAccountId)) throw new Error("Pick both accounts for a transfer");
       if (splitOn && value.type === "expense") {
@@ -1022,7 +1032,7 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
       type Linked = { debt: { due: { person: string }; created: boolean; leftPaise: number } | null };
       const res = id
         ? await api<Linked>(`/api/transactions/${id}`, { method: "PATCH", json: { ...value, debt: debtBody } })
-        : await api<Linked>("/api/transactions", { method: "POST", json: { items: [value], debt: debtBody } });
+        : await api<Linked>("/api/transactions", { method: "POST", json: { items: [value], debt: debtBody, force } });
       const linked = res?.debt;
       const debtNote = !linked
         ? ""
@@ -1060,7 +1070,9 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
       }
       close();
     } catch (e) {
-      setErr((e as Error).message);
+      const d = duplicateOf(e);
+      if (d) setDup({ dup: d, more });
+      else setErr((e as Error).message);
       setSaving(false);
     }
   }
@@ -1131,6 +1143,7 @@ function ExpensePanel({ id, initial, startSplit, close }: { id?: string; initial
           <Repeat className="h-4 w-4" /> Remind me about this every month
         </button>
       )}
+      {dup && <DuplicateWarning dup={dup.dup} busy={saving} onAdd={() => save(dup.more, true)} onCancel={() => setDup(null)} />}
       {err && <p className="mt-3 text-sm text-rose-500">{err}</p>}
       <PanelActions
         saving={saving}
