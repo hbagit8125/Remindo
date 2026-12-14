@@ -5,7 +5,15 @@ import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, registerCustomCategories, type C
 
 export const TZ = process.env.NEXT_PUBLIC_APP_TIMEZONE || "Asia/Kolkata";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status = 0,
+    public data: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
 
 // ------------------------------------------------------------- offline queue
 
@@ -40,8 +48,11 @@ export async function flushQueue() {
     while (q.length) {
       const item = q[0];
       try {
-        const res = await fetch(item.url, { method: item.method, headers: item.body ? { "content-type": "application/json" } : {}, body: item.body });
+        const send = (body: string | null) => fetch(item.url, { method: item.method, headers: body ? { "content-type": "application/json" } : {}, body });
+        let res = await send(item.body);
         if (res.status === 401) break;
+        // Saved while offline = already decided: don't drop it as a "looks like a duplicate".
+        if (res.status === 409) res = await send(JSON.stringify({ ...(item.body ? JSON.parse(item.body) : {}), force: true }));
       } catch {
         break; // still offline
       }
@@ -79,7 +90,7 @@ export async function api<T = unknown>(url: string, init?: RequestInit & { json?
     throw new ApiError("Signed out");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, res.status, data);
   // The server saved this change in History: remember it so the next toast can offer "Undo".
   const undoId = res.headers.get("x-undo-id");
   if (undoId) {

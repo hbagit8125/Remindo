@@ -358,7 +358,7 @@ async function main() {
 
   const { favourites } = await import("../src/db");
   const [fav] = await db().insert(favourites).values({ label: "Chai ₹20", payload: { type: "expense", amount: 20, category: "Food", note: "Chai", method: "cash" } }).returning();
-  const favTx = await MP.logFavourite(fav.id);
+  const favTx = (await MP.logFavourite(fav.id))!.transaction!;
   assert.equal(favTx!.amountPaise, 2000);
   for (let i = 0; i < 3; i++) await createTransactions([{ type: "expense", amount: 40, category: "Transport", note: "Metro", date: todayKey }]);
   const sug = await MP.suggestFavourites();
@@ -1576,6 +1576,45 @@ async function main() {
     await MPu.assignAccount([c.id], cash.id);
     assert.equal((await db().select().from(transactions).where(eq(transactions.id, c.id)))[0].method, "cash");
     assert.equal((await UN.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ ids: [a.id], accountId: "00000000-0000-0000-0000-000000000000" }) }))).status, 400);
+  }
+
+  // ---------------------------------------------------------------- Duplicate warning
+  {
+    const MPd = await import("../src/lib/moneyplus");
+    const TRd = await import("../src/app/api/transactions/route");
+    const FVd = await import("../src/app/api/favourites/[id]/route");
+    const post = (body: unknown) => TRd.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }));
+    const day = (n: number) => local(n * 1440).date;
+    const yt = (d: string) => ({ type: "expense", amount: 149, category: "Bills", note: "QA dup Youtube", date: d });
+
+    assert.equal((await post({ items: [yt(day(-3))] })).status, 200);
+    // Same thing 3 days later → stopped with the look-alike.
+    const r1 = await post({ items: [yt(day(0))] });
+    assert.equal(r1.status, 409);
+    const j1 = await r1.json();
+    assert.equal(j1.duplicate.date, day(-3));
+    assert.equal(j1.duplicate.sameDay, false);
+    // "Add anyway" saves it.
+    assert.equal((await post({ items: [yt(day(0))], force: true })).status, 200);
+    // Same day is flagged even for things you log daily.
+    const lunch = (d: string) => ({ type: "expense" as const, amount: 72.29, category: "Food", note: "QA dup lunch", date: d });
+    for (const n of [-6, -5, -4, -3]) await createTransactions([lunch(day(n))]);
+    assert.equal((await post({ items: [lunch(day(0))] })).status, 200, "a habit (3+ in 30 days) isn't a duplicate on another day");
+    assert.equal((await post({ items: [lunch(day(0))] })).status, 409, "but twice the same day is");
+    // Different amount, note or account → fine.
+    assert.equal((await post({ items: [{ ...yt(day(0)), amount: 150 }] })).status, 200);
+    assert.equal((await post({ items: [{ ...yt(day(0)), note: "QA dup Netflix" }] })).status, 200);
+    // Several at once (from a prompt/statement) aren't checked here.
+    assert.equal((await post({ items: [yt(day(0)), yt(day(0))] })).status, 200);
+    // Favourite chip tapped twice → second tap asks.
+    const [fv] = await db().insert(favourites).values({ label: "QA dup chai", payload: { type: "expense", amount: 17, category: "Food", note: "QA dup chai" } }).returning();
+    const tap = (force?: boolean) => FVd.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ force }) }), { params: Promise.resolve({ id: fv.id }) });
+    assert.equal((await tap()).status, 200);
+    const again = await tap();
+    assert.equal(again.status, 409);
+    assert.equal((await again.json()).duplicate.sameDay, true);
+    assert.equal((await tap(true)).status, 200);
+    assert.equal(await MPd.findDuplicate({ type: "income", amount: 17, category: "Food", note: "QA dup chai", date: day(0) }), null, "income vs expense differ");
   }
 
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);

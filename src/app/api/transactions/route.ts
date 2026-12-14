@@ -6,7 +6,7 @@ import { transactionInputSchema } from "@/lib/money";
 import { currentMonth, listTransactions } from "@/lib/finance";
 import { createTransactions } from "@/lib/create";
 import { withUndo } from "@/lib/undo-route";
-import { checkDebtLink, debtLinkSchema, linkDebt } from "@/lib/moneyplus";
+import { checkDebtLink, debtLinkSchema, findDuplicate, linkDebt } from "@/lib/moneyplus";
 
 /** Transactions for a month (?month=YYYY-MM, default this month) plus categories used before. */
 export async function GET(req: Request) {
@@ -51,13 +51,18 @@ export async function GET(req: Request) {
 /** Add one or more: { items: TransactionInput[], debt?: DebtLink } — `debt` ties the first entry to a debt. */
 export const POST = withUndo(async (req: Request) => {
   const parsed = z
-    .object({ items: z.array(transactionInputSchema).min(1).max(30), debt: debtLinkSchema.nullish() })
+    .object({ items: z.array(transactionInputSchema).min(1).max(30), debt: debtLinkSchema.nullish(), force: z.boolean().optional() })
     .safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid input" }, { status: 400 });
   const debt = parsed.data.debt;
   // Check before saving anything, so a bad pick doesn't leave a half-done entry.
   const bad = debt ? await checkDebtLink(parsed.data.items[0].type, parsed.data.items[0].amount, debt) : null;
   if (bad) return NextResponse.json({ error: bad }, { status: 400 });
+  // One entry from the form: stop and ask if it looks like one already added ({ force: true } = add anyway).
+  if (parsed.data.items.length === 1 && !parsed.data.force) {
+    const duplicate = await findDuplicate(parsed.data.items[0]);
+    if (duplicate) return NextResponse.json({ error: "Looks like you already added this", duplicate }, { status: 409 });
+  }
   const created = await createTransactions(parsed.data.items);
   const linked = debt && created[0] ? await linkDebt(created[0], debt) : null;
   return NextResponse.json({ created, debt: linked });
