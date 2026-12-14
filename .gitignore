@@ -44,3 +44,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# copied from pdfjs-dist at build time
+/public/pdf.worker.min.mjs

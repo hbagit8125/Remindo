@@ -1600,6 +1600,81 @@ async function main() {
     assert.equal((await RC.listChecks(acc.id)).length, 2);
   }
 
+  // ---------------------------------------------------------------- Bank statement import
+  {
+    const ST = await import("../src/lib/statement");
+    const SM = await import("../src/lib/statement-match");
+    const ACRs = await import("../src/app/api/accounts/route");
+    // Dates and amounts in the shapes banks use.
+    assert.equal(ST.parseDate("05/12/26"), "2026-12-05");
+    assert.equal(ST.parseDate("05-Dec-2026"), "2026-12-05");
+    assert.equal(ST.parseDate("5 Dec 26"), "2026-12-05");
+    assert.equal(ST.parseDate("2026-12-05"), "2026-12-05");
+    assert.equal(ST.parseDate("Opening Balance"), null);
+    assert.equal(ST.parseAmount("1,23,456.78"), 12345678);
+    assert.equal(ST.parseAmount("500.00 Dr"), -50000);
+    assert.equal(ST.parseAmount(""), null);
+    assert.equal(ST.cleanDescription("UPI-SWIGGY LTD-swiggy@icici-ICIC0DC0099-634512345678-PAYMENT"), "Swiggy Ltd");
+
+    // HDFC net banking Excel/Delimited layout: bank details on top, then the header.
+    const table = [
+      ["HDFC BANK Ltd.", "", "", "", "", "", ""],
+      ["Account No :", "50100XXXXXXXX", "", "", "", "", ""],
+      ["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"],
+      ["********", "********", "", "", "", "", ""],
+      ["01/12/26", "UPI-SWIGGY-swiggy@icici-ICIC0001-111111111111-UPI", "0000111111111111", "01/12/26", "250.00", "", "5,850.34"],
+      ["02/12/26", "NEFT CR-HDFC0000001-ACME PVT LTD-SALARY NOV-N123", "N123", "02/12/26", "", "41,450.00", "47,300.34"],
+      ["03/12/26", "UPI-YOUTUBE-youtube@okaxis-UTIB0000-222222222222-UPI", "0000222222222222", "03/12/26", "149.00", "", "47,151.34"],
+      ["", "", "", "", "", "", ""],
+      ["STATEMENT SUMMARY", "", "", "", "", "", ""],
+    ];
+    const rows = ST.parseTable(table);
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows[0], { date: "2026-12-01", description: "Swiggy", amountPaise: -25000, balancePaise: 585034 });
+    assert.equal(rows[1].amountPaise, 4145000);
+    assert.match(rows[1].description, /NEFT/);
+    // Single amount column with Dr/Cr.
+    const t2 = ST.parseTable([
+      ["Txn Date", "Description", "Amount", "Dr/Cr", "Balance"],
+      ["01-Dec-2026", "ATM WDL", "1,000.00", "DR", "4,000.00"],
+      ["02-Dec-2026", "INTEREST", "12.50", "CR", "4,012.50"],
+    ]);
+    assert.deepEqual(t2.map((r) => r.amountPaise), [-100000, 1250]);
+    // PDF text lines: direction comes from how the balance moved; wrapped narration joins the row above.
+    const pdf = ST.parsePdfLines([
+      "Statement of account",
+      "Opening Balance 6,100.34",
+      "01/12/26 UPI-SWIGGY-swiggy@icici-ICIC0001- 0000111111111111 01/12/26 250.00 5,850.34",
+      "111111111111-UPI",
+      "02/12/26 NEFT CR-HDFC0000001-ACME PVT LTD-SALARY N123 02/12/26 41,450.00 47,300.34",
+      "Page 1 of 2",
+    ]);
+    assert.equal(pdf.length, 2);
+    assert.equal(pdf[0].amountPaise, -25000);
+    assert.equal(pdf[1].amountPaise, 4145000);
+    assert.equal(ST.summarize(rows)!.closingPaise, 4715134);
+
+    // Matching against an account.
+    const acc = (await (await ACRs.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Stmt match", kind: "bank", openingBalance: 6100.34 }) }))).json()).account;
+    const [sw, , yt2] = await createTransactions([
+      { type: "expense", amount: 250, category: "Food", note: "Swiggy dinner", date: "2026-12-02", accountId: acc.id }, // a day off → still matches
+      { type: "expense", amount: 149, category: "Bills", note: "Youtube premium", date: "2026-12-03", accountId: acc.id },
+      { type: "expense", amount: 149, category: "Bills", note: "Youtube premium", date: "2026-12-03", accountId: acc.id }, // extra copy
+      { type: "income", amount: 41000, category: "Salary", note: "Salary", date: "2026-12-02", accountId: acc.id }, // typo: 41,000 vs 41,450
+    ]);
+    const m = await SM.matchStatement(acc.id, [...rows, { date: "2026-12-03", description: "ATM WDL", amountPaise: -50000, balancePaise: 4665134 }]);
+    assert.equal(m!.counts.matched, 2);
+    assert.ok(m!.matched.some((x) => x.app.id === sw.id));
+    assert.equal(m!.counts.amountDiffers, 1, "salary typo");
+    assert.equal(m!.amountDiffers[0].bank.amountPaise, 4145000);
+    assert.equal(m!.counts.missing, 1);
+    assert.equal(m!.missing[0].description, "ATM WDL");
+    assert.equal(m!.counts.extra, 1);
+    assert.ok([yt2.id].includes(m!.extra[0].id) || m!.extra[0].note === "Youtube premium");
+    assert.equal(m!.bankAtEndPaise, 4665134);
+    assert.equal(m!.appAtEndPaise, 610034 - 25000 - 14900 - 14900 + 4100000);
+  }
+
   // ---------------------------------------------------------------- Entries without an account
   {
     const MPu = await import("../src/lib/moneyplus");
