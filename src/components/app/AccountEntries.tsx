@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { clsx } from "clsx";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ChevronDown, Pencil } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CheckCircle2, ChevronDown, Pencil, Scale } from "lucide-react";
+import { BalanceCheck } from "./BalanceCheck";
 import { useData } from "./client";
 import { useSheet } from "./AddSheet";
 import { txValue } from "./rows";
@@ -12,7 +13,8 @@ import { ACCOUNT_META, type Account, type Transaction } from "@/components/types
 import { formatINR } from "@/lib/money";
 
 type Entry = Transaction & { signedPaise: number; balanceAfterPaise: number; otherAccountName: string | null };
-type Statement = { account: { id: string; name: string; kind: Account["kind"]; openingBalancePaise: number; balancePaise: number }; inPaise: number; outPaise: number; count: number; entries: Entry[] };
+type Check = { id: string; date: string; bankPaise: number; appPaise: number; adjustmentId: string | null };
+type Statement = { checks?: Check[]; account: { id: string; name: string; kind: Account["kind"]; openingBalancePaise: number; balancePaise: number }; inPaise: number; outPaise: number; count: number; entries: Entry[] };
 
 const monthLabel = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 const dayLabel = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
@@ -23,9 +25,15 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
   const { open } = useSheet();
   const [filter, setFilter] = useState<"all" | "in" | "out">("all");
   const [shut, setShut] = useState<Record<string, boolean>>({});
+  const [checking, setChecking] = useState(false);
   const card = a.kind === "card";
+  const checks = data?.checks || [];
+  const matched = checks.find((c) => c.bankPaise === c.appPaise || c.adjustmentId);
+  const latest = checks[0];
 
   const entries = (data?.entries || []).filter((e) => filter === "all" || (filter === "in" ? e.signedPaise > 0 : e.signedPaise < 0));
+  // A line where the bank last matched: entries above it haven't been checked yet.
+  const markId = matched && filter === "all" && entries.some((x) => x.date > matched.date) ? entries.find((x) => x.date <= matched.date)?.id : undefined;
   const months = new Map<string, Entry[]>();
   for (const e of entries) {
     const m = e.date.slice(0, 7);
@@ -50,6 +58,17 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
           </div>
         </div>
         {data && data.account.openingBalancePaise !== 0 && <p className="mt-2 text-xs text-muted">Started at {formatINR(data.account.openingBalancePaise)}</p>}
+        <button onClick={() => setChecking(true)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 py-2.5 text-sm font-semibold text-white hover:bg-indigo-600">
+          <Scale className="h-4 w-4" /> Check with {card ? "card" : "bank"} app
+        </button>
+        {latest && (
+          <p className={clsx("mt-2 flex items-center justify-center gap-1 text-xs", latest === matched ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400")}>
+            {latest === matched ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
+            {latest === matched
+              ? `Matched the bank on ${dayLabel(latest.date)}${latest.adjustmentId ? " (with an adjustment)" : ""}`
+              : `Was off by ${formatINR(Math.abs(latest.appPaise - latest.bankPaise))} on ${dayLabel(latest.date)}${matched ? ` · last matched ${dayLabel(matched.date)}` : ""}`}
+          </p>
+        )}
         <div className="mt-3 flex gap-2">
           <button onClick={onEdit} className={clsx(ghostBtn, "flex flex-1 items-center justify-center gap-1.5")}>
             <Pencil className="h-3.5 w-3.5" /> Edit account
@@ -96,11 +115,17 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
                 {!closed && (
                   <div className="card divide-y divide-line overflow-hidden rounded-2xl">
                     {list.map((e) => {
+                      const mark = e.id === markId;
                       const inflow = e.signedPaise > 0;
                       const title = e.type === "transfer" ? (inflow ? `From ${e.otherAccountName || "another account"}` : `To ${e.otherAccountName || "savings"}`) : e.note || e.category;
                       return (
+                        <div key={e.id}>
+                        {mark && (
+                          <p className="flex items-center gap-1.5 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Matched the bank on {dayLabel(matched!.date)} · {formatINR(card ? -matched!.bankPaise : matched!.bankPaise)}
+                          </p>
+                        )}
                         <button
-                          key={e.id}
                           onClick={() => {
                             onClose();
                             open({ mode: "expense", id: e.id, value: txValue(e) });
@@ -126,6 +151,7 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
                             <span className="block text-[11px] tabular-nums text-subtle">{formatINR(card ? -e.balanceAfterPaise : e.balanceAfterPaise)}</span>
                           </span>
                         </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -136,6 +162,7 @@ export function AccountEntries({ a, onClose, onEdit }: { a: Account; onClose: ()
           {data && data.count > data.entries.length && <p className="text-center text-xs text-muted">Showing the latest {data.entries.length} of {data.count}</p>}
         </div>
       )}
+      {checking && <BalanceCheck a={a} onClose={() => setChecking(false)} closeAll={onClose} />}
     </Modal>
   );
 }

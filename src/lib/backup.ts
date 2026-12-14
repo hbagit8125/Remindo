@@ -19,6 +19,7 @@ const TABLES = {
   savingEntries: T.savingEntries,
   autopays: T.autopays,
   autopayRuns: T.autopayRuns,
+  balanceChecks: T.balanceChecks,
   goals: T.goals,
   goalContributions: T.goalContributions,
   documents: T.documents,
@@ -30,7 +31,13 @@ const TABLES = {
 
 export async function exportAll(now = new Date()) {
   const data: Record<string, unknown[]> = {};
-  for (const [name, table] of Object.entries(TABLES)) data[name] = await T.db().select().from(table);
+  for (const [name, table] of Object.entries(TABLES)) {
+    // A table whose migration hasn't been run yet is just left out.
+    data[name] = await T.db()
+      .select()
+      .from(table)
+      .catch(() => []);
+  }
   return { app: "Remindo", version: 1, exportedAt: now.toISOString(), data };
 }
 
