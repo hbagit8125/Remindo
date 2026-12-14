@@ -1543,6 +1543,41 @@ async function main() {
     assert.ok((await db().select().from(transactions)).some((t) => t.note?.includes("QA Tick Tele") && t.category === "Refund"), "logged as received");
   }
 
+  // ---------------------------------------------------------------- Entries without an account
+  {
+    const MPu = await import("../src/lib/moneyplus");
+    const Uu = await import("../src/lib/undo");
+    const UN = await import("../src/app/api/accounts/unassigned/route");
+    const ACRu = await import("../src/app/api/accounts/route");
+    const acc = (await (await ACRu.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Unassigned bank", kind: "bank", openingBalance: 0 }) }))).json()).account;
+    const cash = (await (await ACRu.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Unassigned cash", kind: "cash", openingBalance: 0 }) }))).json()).account;
+    const day = local(0).date;
+    const [a, b, t] = await createTransactions([
+      { type: "expense", amount: 120, category: "Food", note: "QA unassigned lunch", date: day },
+      { type: "income", amount: 50, category: "Other", note: "QA unassigned refund", date: day },
+      { type: "transfer", amount: 10, category: "Transfer", note: "QA unassigned transfer", date: day, toAccountId: acc.id },
+    ]);
+    const list = await MPu.unassignedEntries();
+    assert.ok(list.entries.some((e) => e.id === a.id) && list.entries.some((e) => e.id === b.id), "listed");
+    assert.ok(!list.entries.some((e) => e.id === t.id), "a transfer with one side set isn't 'missing'");
+    assert.equal(list.started[acc.id], day);
+    const bal = async (id: string) => (await MPu.listAccounts()).find((x) => x.id === id)!.balancePaise;
+    const before = await bal(acc.id);
+    const res = await UN.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ ids: [a.id, b.id, t.id], accountId: acc.id }) }));
+    assert.equal((await res.json()).updated, 2, "transfer left alone");
+    assert.equal(await bal(acc.id), before - 12000 + 5000, "balance now includes them");
+    assert.ok(!(await MPu.unassignedEntries()).entries.some((e) => e.id === a.id));
+    // One Undo takes them off again.
+    await Uu.undoActivity(res.headers.get("x-undo-id")!);
+    assert.equal(await bal(acc.id), before);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, a.id)))[0].accountId, null);
+    // Cash account fills in the method when there's none.
+    const [c] = await createTransactions([{ type: "expense", amount: 30, category: "Food", note: "QA unassigned tea", date: day }]);
+    await MPu.assignAccount([c.id], cash.id);
+    assert.equal((await db().select().from(transactions).where(eq(transactions.id, c.id)))[0].method, "cash");
+    assert.equal((await UN.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ ids: [a.id], accountId: "00000000-0000-0000-0000-000000000000" }) }))).status, 400);
+  }
+
   // ---------------------------------------------------------------- Duplicate warning
   {
     const MPd = await import("../src/lib/moneyplus");
