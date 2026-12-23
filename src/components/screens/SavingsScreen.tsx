@@ -15,6 +15,7 @@ import { MARKET_KINDS, SAVING_KINDS, type SavingKind } from "@/lib/savings-kinds
 import { AutopayList } from "@/components/app/Autopay";
 import { openSelfTransfer } from "@/components/app/SelfTransfer";
 import { HideAmountsButton } from "@/components/app/HideAmounts";
+import { openChallenge } from "@/components/app/BoxChallenge";
 
 type Totals = { inPaise: number; outPaise: number; growthPaise: number; valuePaise: number; investedPaise: number; returnPct: number | null };
 type Saving = Totals & {
@@ -30,6 +31,8 @@ type Saving = Totals & {
   nextInterest?: { date: string; paise: number } | null;
   notes: string | null;
   lastDate?: string | null;
+  challenge?: { count: number } | null;
+  challengeStatus?: { ticked: number; pace: { totalPaise: number; savedPaise: number; aheadPaise: number; week: number; done: boolean } } | null;
 };
 type InterestFreq = "monthly" | "quarterly" | "halfyearly" | "yearly";
 const INTEREST_LABEL: Record<InterestFreq, string> = { monthly: "monthly", quarterly: "quarterly", halfyearly: "half-yearly", yearly: "yearly" };
@@ -73,9 +76,14 @@ export function SavingsScreen() {
           title="Track your savings"
           text="Add FDs, RDs, mutual funds, stocks, gold, PPF… Record money you put in, interest or profit as it grows, and see what you've earned."
           action={
-            <button data-submit className={primaryBtn} onClick={() => setEditing({ kind: "fd" })}>
-              Add first saving
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button data-submit className={primaryBtn} onClick={() => setEditing({ kind: "fd" })}>
+                Add first saving
+              </button>
+              <button className={ghostBtn} onClick={() => openChallenge("new")}>
+                🎯 Box challenge
+              </button>
+            </div>
           }
         />
       ) : (
@@ -106,18 +114,29 @@ export function SavingsScreen() {
             <ArrowLeftRight className="h-4 w-4" /> Self transfer
             <span className="font-normal text-muted">· between savings &amp; accounts</span>
           </button>
+          {!list.some((x) => x.kind === "challenge") && (
+            <button onClick={() => openChallenge("new")} className="card -mt-2 mb-5 flex w-full items-center gap-3 rounded-2xl bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-transparent p-3.5 text-left hover:bg-raised">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-500/20 text-lg">🎯</span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">Start a box challenge</span>
+                <span className="block text-xs text-muted">e.g. 100 boxes from ₹20 to ₹2,000 = ₹1,01,000 in a year. Tick any boxes you can afford each week</span>
+              </span>
+            </button>
+          )}
           <Section title="Your savings">
             <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
               {list.map((s) => {
                 const m = meta(s.kind);
                 const left = s.maturityDate ? daysTo(s.maturityDate) : null;
                 return (
-                  <button key={s.id} onClick={() => setOpenId(s.id)} className="card flex w-full items-center gap-3 rounded-2xl px-3.5 py-3 text-left hover:bg-raised">
+                  <button key={s.id} onClick={() => (s.kind === "challenge" ? openChallenge(s.id) : setOpenId(s.id))} className="card flex w-full items-center gap-3 rounded-2xl px-3.5 py-3 text-left hover:bg-raised">
                     <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-lg">{m.emoji}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">{s.name}</span>
                       <span className="block truncate text-xs text-muted">
-                        {[s.institution || m.label, s.ratePct && `${s.ratePct}%${s.interestFreq ? ` ${INTEREST_LABEL[s.interestFreq]}` : ""}`, left !== null && (left < 0 ? "matured" : left === 0 ? "matures today" : `matures in ${left}d`)].filter(Boolean).join(" · ")}
+                        {s.challengeStatus && s.challenge
+                          ? `${s.challengeStatus.ticked}/${s.challenge.count} boxes · ${formatINR(s.challengeStatus.pace.savedPaise)} of ${formatINR(s.challengeStatus.pace.totalPaise)}`
+                          : [s.institution || m.label, s.ratePct && `${s.ratePct}%${s.interestFreq ? ` ${INTEREST_LABEL[s.interestFreq]}` : ""}`, left !== null && (left < 0 ? "matured" : left === 0 ? "matures today" : `matures in ${left}d`)].filter(Boolean).join(" · ")}
                       </span>
                     </span>
                     <span className="text-right">
@@ -453,7 +472,7 @@ function SavingForm({ initial, onClose }: { initial: Partial<Saving>; onClose: (
     <Modal title={edit ? "Edit saving" : "New saving"} onClose={onClose}>
       <div className="grid gap-4">
         <div className="grid grid-cols-5 gap-1.5">
-          {(Object.keys(SAVING_KINDS) as SavingKind[]).map((k) => (
+          {(Object.keys(SAVING_KINDS) as SavingKind[]).filter((k) => k !== "challenge").map((k) => (
             <button
               key={k}
               type="button"

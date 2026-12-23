@@ -44,6 +44,8 @@ export type AgendaItem = {
   amountPaise: number | null;
   paid: boolean;
   /** Open debts behind a "Collect ₹X from P" / "Pay back P" / split reminder. */
+  /** Weekly "tick your boxes" reminder of a box challenge. */
+  challengeId?: string | null;
   debt?: { splitId: string | null; dues: { id: string; person: string; direction: "they_owe" | "i_owe"; amountPaise: number; note: string | null }[] } | null;
 };
 

@@ -5,6 +5,7 @@ import { isoDay } from "./day";
 import { toPaise } from "./money";
 import { fmtLocal } from "./time";
 import { SAVING_KIND_KEYS, SAVING_KINDS, type SavingKind } from "./savings-kinds";
+import { boxValue, challengePace, type ChallengeConfig } from "./challenge";
 
 /**
  * Savings & investments. Value = money put in − taken out + growth (interest, profit, dividends;
@@ -88,7 +89,8 @@ export async function listSavings() {
     const mine = entries.filter((e) => e.savingId === s.id);
     const last = mine.reduce((m, e) => (e.date > m ? e.date : m), "");
     const tot = totals(mine);
-    return { ...s, ...tot, lastDate: last || null, entryCount: mine.length, nextInterest: nextInterest(s, tot.valuePaise) };
+    const challenge = s.challenge ? { ticked: tickedBoxes(mine).size, pace: challengePace(s.challenge, tot.inPaise, today()) } : null;
+    return { ...s, ...tot, lastDate: last || null, entryCount: mine.length, nextInterest: nextInterest(s, tot.valuePaise), challengeStatus: challenge };
   });
   const all = totals(entries.filter((e) => list.some((s) => s.id === e.savingId)));
   const earnedThisYear = entries.filter((e) => e.type === "growth" && e.date >= yearStart && list.some((s) => s.id === e.savingId)).reduce((t, e) => t + e.amountPaise, 0);
@@ -100,12 +102,15 @@ export async function getSaving(id: string) {
   if (!s) return null;
   const entries = await db().select().from(savingEntries).where(eq(savingEntries.savingId, id)).orderBy(desc(savingEntries.date), desc(savingEntries.createdAt));
   const tot = totals(entries);
-  return { ...s, ...tot, entries, nextInterest: nextInterest(s, tot.valuePaise) };
+  const challenge = s.challenge ? { ticked: [...tickedBoxes(entries)].sort((a, b) => a - b), pace: challengePace(s.challenge, tot.inPaise, today()) } : null;
+  return { ...s, ...tot, entries, nextInterest: nextInterest(s, tot.valuePaise), challengeStatus: challenge };
 }
 
 // ------------------------------------------------------------- maturity reminder
 
 async function syncMaturity(s: Saving) {
+  // A box challenge uses its reminder for the weekly nudge instead.
+  if (s.challenge) return syncChallengeReminder(s);
   const life = await import("./life");
   if (!s.maturityDate || s.archived || s.maturityDate < today()) {
     if (s.reminderId) {
@@ -264,7 +269,174 @@ export async function deleteEntry(id: string) {
       await db().delete(transactions).where(eq(transactions.id, e.transactionId));
     }
     await db().delete(savingEntries).where(and(eq(savingEntries.id, id)));
+    // A box challenge: those boxes are open again; refresh the weekly reminder's numbers.
+    const [sv] = await db().select().from(savings).where(eq(savings.id, e.savingId));
+    if (sv?.challenge) await syncChallengeReminder(sv);
     return e;
+  });
+}
+
+// ------------------------------------------------------------- box challenge
+
+export const challengeInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  count: z.coerce.number().int().min(2).max(366),
+  first: z.coerce.number().positive().max(1_000_000),
+  step: z.coerce.number().min(0).max(1_000_000),
+  start: isoDay(),
+  end: isoDay(),
+  accountId: z.string().uuid().nullish(),
+  weekday: z.enum(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]).default("SU"),
+  time: z.string().regex(/^\d{2}:\d{2}$/).default("19:00"),
+});
+export type ChallengeInput = z.infer<typeof challengeInputSchema>;
+
+const toConfig = (d: ChallengeInput): ChallengeConfig => ({
+  count: d.count,
+  firstPaise: toPaise(d.first),
+  stepPaise: toPaise(d.step),
+  start: d.start,
+  end: d.end,
+  accountId: d.accountId || null,
+  weekday: d.weekday,
+  time: d.time,
+});
+
+/** Boxes already ticked (from the deposits that ticked them). */
+export function tickedBoxes(entries: Pick<SavingEntry, "boxes" | "type">[]) {
+  const set = new Set<number>();
+  for (const e of entries) if (e.type === "deposit") for (const b of e.boxes || []) set.add(b);
+  return set;
+}
+
+/** The weekly "tick your boxes" reminder, with how you're doing in its notes. */
+async function syncChallengeReminder(s: Saving) {
+  const life = await import("./life");
+  const c = s.challenge!;
+  const entries = await db().select().from(savingEntries).where(eq(savingEntries.savingId, s.id));
+  const pace = challengePace(c, totals(entries).inPaise, today());
+  const ticked = tickedBoxes(entries);
+  if (s.archived || pace.done || today() > c.end) {
+    if (s.reminderId) {
+      await life.deleteReminder(s.reminderId);
+      await db().update(savings).set({ reminderId: null }).where(eq(savings.id, s.id));
+    }
+    return;
+  }
+  const fmt = (p: number) => `₹${(p / 100).toLocaleString("en-IN")}`;
+  // First reminder: the chosen weekday on or after the start (or today).
+  const from = c.start > today() ? c.start : today();
+  const days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+  const d0 = new Date(`${from}T00:00:00Z`);
+  const add = (days.indexOf(c.weekday) - d0.getUTCDay() + 7) % 7;
+  const first = new Date(d0.getTime() + add * 86_400_000).toISOString().slice(0, 10);
+  const id = await life.upsertReminder(
+    s.reminderId,
+    {
+      title: `🎯 ${s.name}: tick this week's boxes`,
+      notes: `${fmt(pace.savedPaise)} of ${fmt(pace.totalPaise)} saved · ${c.count - ticked.size} boxes left. Aim for about ${fmt(pace.perWeekPaise)} this week${pace.aheadPaise >= 0 ? ` (you're ${fmt(pace.aheadPaise)} ahead)` : ` (${fmt(-pace.aheadPaise)} behind)`}. Open Money → Savings, type what you can put in, and tick the boxes it suggests.`,
+      date: first,
+      time: c.time,
+      recurrence: "weekly",
+      weekdays: [c.weekday],
+      interval: 1,
+      until: c.end,
+      priority: "normal",
+      category: "money",
+      leadTimes: [0],
+    },
+    { kind: "challenge", id: s.id },
+  );
+  if (id !== s.reminderId) await db().update(savings).set({ reminderId: id }).where(eq(savings.id, s.id));
+}
+
+export async function createChallenge(d: ChallengeInput) {
+  if (d.end < d.start) throw new Error("The end date is before the start");
+  const u = await import("./undo");
+  return u.recorded({ title: `Started “${d.name}”`, kind: "add" }, async (rec) => {
+    const [s] = await db()
+      .insert(savings)
+      .values({ name: d.name, kind: "challenge", challenge: toConfig(d), notes: null })
+      .returning();
+    rec(u.removed("savings", [s.id]));
+    await syncChallengeReminder(s);
+    return s;
+  });
+}
+
+/** Change the account, reminder day/time, name or dates. Box sizes can't change once boxes are ticked. */
+export async function updateChallenge(id: string, d: ChallengeInput) {
+  const u = await import("./undo");
+  const [cur] = await db().select().from(savings).where(eq(savings.id, id));
+  if (!cur?.challenge) return null;
+  const entries = await db().select().from(savingEntries).where(eq(savingEntries.savingId, id));
+  const next = toConfig(d);
+  const ticked = tickedBoxes(entries);
+  if (ticked.size && (next.firstPaise !== cur.challenge.firstPaise || next.stepPaise !== cur.challenge.stepPaise || next.count < Math.max(...ticked) + 1)) {
+    throw new Error("Box amounts can't change after you've ticked boxes");
+  }
+  return u.recorded({ title: `Edited ${d.name}`, kind: "edit" }, async (rec) => {
+    rec(await u.snap("savings", [id]));
+    const [s] = await db().update(savings).set({ name: d.name, challenge: next }).where(eq(savings.id, id)).returning();
+    await syncChallengeReminder(s);
+    return s;
+  });
+}
+
+/**
+ * Tick boxes: one deposit for their total (from the account, as a transfer, if given), and this
+ * week's reminder is ticked off. Deleting that deposit later unticks the boxes.
+ */
+export async function tickBoxes(savingId: string, boxes: number[], opts: { accountId?: string | null; date?: string } = {}) {
+  const [s] = await db().select().from(savings).where(eq(savings.id, savingId));
+  if (!s?.challenge) throw new Error("Not a box challenge");
+  const c = s.challenge;
+  const uniq = [...new Set(boxes)].sort((a, b) => a - b);
+  if (!uniq.length) throw new Error("Pick at least one box");
+  if (uniq.some((b) => b < 0 || b >= c.count || !Number.isInteger(b))) throw new Error("That box isn't in this challenge");
+  const entries = await db().select().from(savingEntries).where(eq(savingEntries.savingId, savingId));
+  const ticked = tickedBoxes(entries);
+  const again = uniq.filter((b) => ticked.has(b));
+  if (again.length) throw new Error(`Already ticked: ${again.map((b) => `₹${boxValue(c, b) / 100}`).join(", ")}`);
+  const paise = uniq.reduce((t, b) => t + boxValue(c, b), 0);
+  const date = opts.date || today();
+  const accountId = opts.accountId === undefined ? c.accountId : opts.accountId;
+  const u = await import("./undo");
+  return u.recorded({ title: `Ticked ${uniq.length} ${uniq.length === 1 ? "box" : "boxes"} · ₹${(paise / 100).toLocaleString("en-IN")} into ${s.name}`, kind: "add" }, async (rec) => {
+    const e = await addEntryInner(s, { type: "deposit", amount: paise / 100, date, note: `Boxes ${uniq.map((b) => `₹${(boxValue(c, b) / 100).toLocaleString("en-IN")}`).join(" + ")}`, accountId }, rec);
+    await db().update(savingEntries).set({ boxes: uniq }).where(eq(savingEntries.id, e!.id));
+    // This week's nudge is done: tick its occurrence if it's within the coming week.
+    if (s.reminderId) {
+      const { reminders, completions } = await import("@/db");
+      const [r] = await db().select().from(reminders).where(eq(reminders.id, s.reminderId));
+      if (r && r.status === "active" && r.dueAt.getTime() - Date.now() < 7 * 86_400_000) {
+        const [done] = await db().select().from(completions).where(and(eq(completions.reminderId, r.id), eq(completions.occurrenceAt, r.dueAt)));
+        if (!done) await import("./scheduler").then((m) => m.completeOccurrence(r.id, r.dueAt, "app"));
+      }
+    }
+    const [fresh] = await db().select().from(savings).where(eq(savings.id, savingId));
+    await syncChallengeReminder(fresh);
+    return { ...e!, boxes: uniq };
+  });
+}
+
+/** Challenges with their progress, for the Home card and the sheet. */
+export async function challengeSummaries() {
+  const rows = (await db().select().from(savings).where(and(eq(savings.kind, "challenge"), eq(savings.archived, false)))).filter((s) => s.challenge);
+  if (!rows.length) return [];
+  const entries = await db()
+    .select()
+    .from(savingEntries)
+    .where(
+      inArray(
+        savingEntries.savingId,
+        rows.map((r) => r.id),
+      ),
+    );
+  return rows.map((s) => {
+    const mine = entries.filter((e) => e.savingId === s.id);
+    const ticked = tickedBoxes(mine);
+    return { id: s.id, name: s.name, challenge: s.challenge!, ticked: [...ticked].sort((a, b) => a - b), pace: challengePace(s.challenge!, totals(mine).inPaise, today()) };
   });
 }
 

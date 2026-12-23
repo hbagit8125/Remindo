@@ -10,6 +10,7 @@ export const SAVING_KINDS = {
   chit: { emoji: "🤝", label: "Chit fund", growth: "Dividend" },
   crypto: { emoji: "🪙", label: "Crypto", growth: "Profit" },
   other: { emoji: "💰", label: "Other", growth: "Growth" },
+  challenge: { emoji: "🎯", label: "Box challenge", growth: "Bonus" },
 } as const;
 export type SavingKind = keyof typeof SAVING_KINDS;
 export const SAVING_KIND_KEYS = Object.keys(SAVING_KINDS) as [SavingKind, ...SavingKind[]];

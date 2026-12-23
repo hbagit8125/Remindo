@@ -46,7 +46,7 @@ globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
 
 async function main() {
   const pg = new PGlite();
-  for (const file of ["drizzle/0000_init.sql", "drizzle/0001_expenses.sql", "drizzle/0002_notifications.sql", "drizzle/0003_tasks.sql", "drizzle/0004_money_plus.sql", "drizzle/0005_life.sql", "drizzle/0006_sync.sql", "drizzle/0007_splits.sql", "drizzle/0008_undo.sql", "drizzle/0009_credit_cards.sql", "drizzle/0010_savings.sql", "drizzle/0011_shared_card_limit.sql", "drizzle/0012_autopay.sql", "drizzle/0013_sip_frequency.sql", "drizzle/0014_savings_interest.sql", "drizzle/0015_balance_checks.sql"])
+  for (const file of ["drizzle/0000_init.sql", "drizzle/0001_expenses.sql", "drizzle/0002_notifications.sql", "drizzle/0003_tasks.sql", "drizzle/0004_money_plus.sql", "drizzle/0005_life.sql", "drizzle/0006_sync.sql", "drizzle/0007_splits.sql", "drizzle/0008_undo.sql", "drizzle/0009_credit_cards.sql", "drizzle/0010_savings.sql", "drizzle/0011_shared_card_limit.sql", "drizzle/0012_autopay.sql", "drizzle/0013_sip_frequency.sql", "drizzle/0014_savings_interest.sql", "drizzle/0015_balance_checks.sql", "drizzle/0016_box_challenge.sql"])
     for (const stmt of readFileSync(file, "utf8").split("--> statement-breakpoint")) await pg.exec(stmt);
   const schema = await import("../src/db/schema");
   (globalThis as Record<string, unknown>).__testDb = drizzle(pg, { schema });
@@ -1747,6 +1747,108 @@ async function main() {
     assert.equal((await again.json()).duplicate.sameDay, true);
     assert.equal((await tap(true)).status, 200);
     assert.equal(await MPd.findDuplicate({ type: "income", amount: 17, category: "Food", note: "QA dup chai", date: day(0) }), null, "income vs expense differ");
+  }
+
+  // ---------------------------------------------------------------- Box challenge (₹20 … ₹2,000)
+  {
+    const CH = await import("../src/lib/challenge");
+    const SVc = await import("../src/lib/savings");
+    const Uc = await import("../src/lib/undo");
+    const CR = await import("../src/app/api/savings/challenge/route");
+    const CB = await import("../src/app/api/savings/[id]/challenge/route");
+    const ACRc = await import("../src/app/api/accounts/route");
+    const MPc = await import("../src/lib/moneyplus");
+    const { savings } = await import("../src/db");
+    const lakh = { count: 100, firstPaise: 2000, stepPaise: 2000 };
+    assert.equal(CH.challengeTotal(lakh), 10100000, "₹1,01,000");
+    assert.equal(CH.boxValue(lakh, 99), 200000);
+    // "I have ₹500": fewest open boxes that make it exactly.
+    const all = CH.boxValues(lakh).map((paise, i) => ({ i, paise }));
+    assert.deepEqual(CH.pickBoxes(all, 50000), { boxes: [24], paise: 50000, exact: true });
+    const without500 = all.filter((b) => b.i !== 24);
+    const p2 = CH.pickBoxes(without500, 50000);
+    assert.equal(p2.paise, 50000);
+    assert.equal(p2.boxes.length, 2);
+    const odd = CH.pickBoxes(all, 51000); // ₹510 can't be made from ₹20 steps → ₹500
+    assert.equal(odd.exact, false);
+    assert.equal(odd.paise, 50000);
+    assert.equal(CH.pickBoxes(all.slice(5), 5000).boxes.length, 0, "nothing small enough");
+    // Pace: 52 weeks from 2027-01-01.
+    const cfg = { ...lakh, start: "2027-01-01", end: CH.endAfterWeeks("2027-01-01", 52), accountId: null, weekday: "SU" as const, time: "19:00" };
+    assert.equal(cfg.end, "2027-12-30");
+    const p = CH.challengePace(cfg, 300000, "2027-01-15"); // week 3
+    assert.equal(p.week, 3);
+    assert.equal(p.weeks, 52);
+    assert.equal(p.expectedPaise, Math.round((10100000 * 3) / 52 / 100) * 100);
+    assert.ok(p.aheadPaise < 0, "behind");
+    assert.equal(p.perWeekPaise, Math.ceil((10100000 - 300000) / 50 / 100) * 100);
+    assert.equal(CH.challengePace(cfg, 0, "2026-12-01").week, 0, "not started yet");
+
+    // Start one, from an account, with a Sunday reminder.
+    const acc = (await (await ACRc.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA Challenge bank", kind: "bank", openingBalance: 5000 }) }))).json()).account;
+    const day = local(0).date;
+    const res = await CR.POST(new Request("https://x", { method: "POST", body: JSON.stringify({ name: "QA lakh challenge", count: 100, first: 20, step: 20, start: day, end: CH.endAfterWeeks(day, 52), accountId: acc.id, weekday: "SU", time: "19:00" }) }));
+    assert.equal(res.status, 200);
+    const sid = (await res.json()).saving.id;
+    const [sv] = await db().select().from(savings).where(eq(savings.id, sid));
+    assert.equal(sv.kind, "challenge");
+    const [rem] = await db().select().from(reminders).where(eq(reminders.id, sv.reminderId!));
+    assert.match(rem.rrule!, /FREQ=WEEKLY/);
+    assert.match(rem.rrule!, /BYDAY=SU/);
+    assert.match(rem.title, /tick this week's boxes/);
+    assert.equal(new Date(rem.dueAt).getUTCDay() === 0 || new Date(rem.dueAt.getTime() + 5.5 * 3600e3).getUTCDay() === 0, true, "on a Sunday");
+    // The agenda knows it's a challenge reminder (ticking it opens the boxes).
+    const Sc = await import("../src/lib/scheduler");
+    const agc = await Sc.agenda(new Date(rem.dueAt.getTime() - 1000), new Date(rem.dueAt.getTime() + 1000));
+    assert.equal(agc.find((x) => x.reminderId === rem.id)?.challengeId, sid);
+
+    // Tick ₹500 + ₹1,000 boxes → a ₹1,500 transfer from the bank into the pot.
+    const bal = async () => (await MPc.listAccounts()).find((x) => x.id === acc.id)!.balancePaise;
+    const tick = (body: unknown) => CB.POST(new Request("https://x", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ id: sid }) });
+    const t1 = await tick({ boxes: [24, 49] });
+    assert.equal(t1.status, 200);
+    assert.equal(await bal(), 500000 - 150000, "money moved out of the account");
+    const g = await SVc.getSaving(sid);
+    assert.deepEqual(g!.challengeStatus!.ticked, [24, 49]);
+    assert.equal(g!.valuePaise, 150000);
+    const tx = (await db().select().from(transactions).where(eq(transactions.accountId, acc.id))).find((t) => t.type === "transfer");
+    assert.ok(tx, "a transfer, not spending");
+    // This week's reminder is ticked off, and its notes show the new numbers.
+    const [rem2] = await db().select().from(reminders).where(eq(reminders.id, sv.reminderId!));
+    assert.ok(rem2.dueAt.getTime() > rem.dueAt.getTime() || (await db().select().from(completions).where(eq(completions.reminderId, rem.id))).length > 0, "this week ticked");
+    assert.match(rem2.notes!, /₹1,500 of ₹1,01,000/);
+    assert.match(rem2.notes!, /98 boxes left/);
+    // Same box twice → refused; a box that doesn't exist → refused.
+    assert.equal((await tick({ boxes: [24] })).status, 400);
+    assert.equal((await tick({ boxes: [100] })).status, 400);
+    // Not from an account: just the pot.
+    assert.equal((await tick({ boxes: [0], accountId: null })).status, 200);
+    assert.equal(await bal(), 350000);
+    // Home summary.
+    const mine = (await SVc.challengeSummaries()).find((x) => x.id === sid)!;
+    assert.equal(mine.ticked.length, 3);
+    assert.equal(mine.pace.savedPaise, 152000);
+    // Removing a deposit unticks its boxes and gives the money back to the account.
+    const dep = g!.entries.find((e) => e.boxes?.includes(24))!;
+    await SVc.deleteEntry(dep.id);
+    assert.deepEqual((await SVc.getSaving(sid))!.challengeStatus!.ticked, [0]);
+    assert.equal(await bal(), 500000);
+    // One Undo of a tick puts everything back.
+    const t3 = await tick({ boxes: [99] });
+    await Uc.undoActivity(t3.headers.get("x-undo-id")!);
+    assert.deepEqual((await SVc.getSaving(sid))!.challengeStatus!.ticked, [0]);
+    assert.equal(await bal(), 500000);
+    // Settings: change the reminder day; box sizes are locked once ticked.
+    const patch = (body: Record<string, unknown>) => CB.PATCH(new Request("https://x", { method: "PATCH", body: JSON.stringify({ name: "QA lakh challenge", count: 100, first: 20, step: 20, start: day, end: CH.endAfterWeeks(day, 52), accountId: acc.id, weekday: "SA", time: "10:00", ...body }) }), { params: Promise.resolve({ id: sid }) });
+    assert.equal((await patch({})).status, 200);
+    assert.match((await db().select().from(reminders).where(eq(reminders.id, sv.reminderId!)))[0].rrule!, /BYDAY=SA/);
+    assert.equal((await patch({ first: 10 })).status, 400, "can't change box amounts after ticking");
+    // Editing it as a plain saving doesn't drop the weekly reminder.
+    await SVc.updateSaving(sid, { name: "QA lakh challenge", kind: "challenge" });
+    assert.ok((await db().select().from(savings).where(eq(savings.id, sid)))[0].reminderId, "reminder kept");
+    // Deleting the challenge removes its reminder too.
+    await SVc.deleteSaving(sid);
+    assert.equal((await db().select().from(reminders).where(eq(reminders.id, sv.reminderId!))).length, 0);
   }
 
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);

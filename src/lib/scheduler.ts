@@ -374,6 +374,8 @@ export type AgendaItem = {
   paid: boolean;
   /** Set on "Collect ₹X from P" / "Pay back P" / split reminders that still have open debts. */
   debt?: import("./moneyplus").ReminderDebt | null;
+  /** The box challenge behind a weekly "tick your boxes" reminder: ticking opens its boxes. */
+  challengeId?: string | null;
 };
 
 /** Occurrences between two instants, with done/snooze state. */
@@ -395,6 +397,7 @@ export async function agenda(from: Date, to: Date): Promise<AgendaItem[]> {
         snoozedUntil: null,
         amountPaise: r.amountPaise,
         paid: false,
+        challengeId: (r.meta as { kind?: string; id?: string } | null)?.kind === "challenge" ? (r.meta as { id: string }).id : null,
       });
     }
   }
