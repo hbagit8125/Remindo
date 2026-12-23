@@ -427,6 +427,11 @@ export const savings = pgTable("savings", {
   interestFrom: text("interest_from"),
   /** Last date interest was added (nothing before it is ever added again). */
   lastInterestDate: text("last_interest_date"),
+  /**
+   * Box challenge (kind "challenge"): boxes worth first, first+step, … ticked in any order, as you
+   * can afford them. { count, firstPaise, stepPaise, start, end, accountId, weekday, time }
+   */
+  challenge: jsonb("challenge").$type<import("@/lib/challenge").ChallengeConfig>(),
   archived: boolean("archived").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -444,6 +449,8 @@ export const savingEntries = pgTable(
     note: text("note"),
     /** The bank transfer this deposit/withdrawal made, if you picked an account. */
     transactionId: uuid("transaction_id"),
+    /** Box challenge: which boxes (0-based) this deposit ticked. Deleting it unticks them. */
+    boxes: jsonb("boxes").$type<number[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("saving_entries_saving_idx").on(t.savingId)],

@@ -13,6 +13,7 @@ export const WIDGETS = [
   { id: "summary", label: "Today & money", desc: "Counts, spent today, month vs budget" },
   { id: "overdue", label: "Overdue alert", desc: "Shows only when something is overdue" },
   { id: "favourites", label: "Quick add", desc: "One-tap favourite expenses" },
+  { id: "challenge", label: "Savings challenge", desc: "Box challenge progress (shows only while one is running)" },
   { id: "suggestions", label: "Suggestions", desc: "Bills Remindo noticed you pay every month" },
   { id: "focus", label: "Today's focus", desc: "Your tasks for today" },
   { id: "next", label: "Next up", desc: "Reminders for today" },
@@ -25,13 +26,18 @@ type Layout = { id: string; hidden: boolean }[];
 
 const DEFAULT: Layout = WIDGETS.map((w) => ({ id: w.id, hidden: false }));
 
-/** Saved order + visibility, with any widgets added later appended at the end. */
+/** Saved order + visibility; widgets added later go in after the one they follow by default (else at the end). */
 export function mergeLayout(saved: Layout | null): Layout {
   if (!saved) return DEFAULT;
   const known = new Set<string>(WIDGETS.map((w) => w.id));
-  const kept = saved.filter((w) => known.has(w.id));
-  const missing = DEFAULT.filter((d) => !kept.some((k) => k.id === d.id));
-  return [...kept, ...missing];
+  const out = saved.filter((w) => known.has(w.id));
+  DEFAULT.forEach((d, i) => {
+    if (out.some((k) => k.id === d.id)) return;
+    const after = i > 0 ? out.findIndex((k) => k.id === DEFAULT[i - 1].id) : -1;
+    if (after < 0) out.push(d);
+    else out.splice(after + 1, 0, d);
+  });
+  return out;
 }
 
 export function useHomeLayout() {

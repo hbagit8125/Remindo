@@ -113,6 +113,13 @@
       "when": 1797249999073,
       "tag": "0015_balance_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798020729284,
+      "tag": "0016_box_challenge",
+      "breakpoints": true
     }
   ]
 }

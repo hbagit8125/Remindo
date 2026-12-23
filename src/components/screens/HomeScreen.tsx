@@ -6,6 +6,7 @@ import { clsx } from "clsx";
 import { AlertTriangle, ArrowRight, Bell, SlidersHorizontal, Sparkles, Star, Wallet } from "lucide-react";
 import { ComingUp, CustomiseHome, useHomeLayout, type WidgetId } from "@/components/app/HomeWidgets";
 import { dayKey, fmt, greeting, useData, useHidden } from "@/components/app/client";
+import { ChallengeCards } from "@/components/app/BoxChallenge";
 import { Empty, QuickTask, ReminderItem, Section, SkeletonList, TaskItem, TxItem, useNow } from "@/components/app/rows";
 import { useSheet } from "@/components/app/AddSheet";
 import { FavouritesStrip } from "@/components/app/FavouritesStrip";
@@ -109,6 +110,7 @@ export function HomeScreen() {
       </div>
     ),
     favourites: () => <FavouritesStrip />,
+    challenge: () => <ChallengeCards />,
     suggestions: () => <SuggestionCards />,
     overdue: () =>
       a.overdue.length > 0 && (

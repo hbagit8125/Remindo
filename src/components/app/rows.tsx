@@ -8,6 +8,7 @@ import { useToast } from "./toast";
 import { useSheet } from "./AddSheet";
 import { SwipeRow } from "./SwipeRow";
 import { openSettleDebt } from "./SettleDebt";
+import { openChallenge } from "./BoxChallenge";
 import { categoryMeta, METHOD_LABEL, type AgendaItem, type ReminderInput, type ReminderRow, type Task, type Transaction } from "../types";
 import { formatINR } from "@/lib/money";
 
@@ -53,6 +54,8 @@ export function useReminderActions() {
     async done(i: AgendaItem) {
       // Debt reminders ask which account the money came into / went out of, then settle.
       if (i.debt?.dues.length) return openSettleDebt(i);
+      // The weekly box-challenge nudge: open the boxes; ticking them ticks this week off.
+      if (i.challengeId && !i.done) return openChallenge(i.challengeId);
       const res = await post(i, "done");
       refreshAll();
       if (res.canLog) {
