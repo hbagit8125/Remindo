@@ -1851,6 +1851,36 @@ async function main() {
     assert.equal((await db().select().from(reminders).where(eq(reminders.id, sv.reminderId!))).length, 0);
   }
 
+  // ---------------------------------------------------------------- Several challenges, and a daily 365-day one
+  {
+    const CH = await import("../src/lib/challenge");
+    const SVc = await import("../src/lib/savings");
+    const { savings } = await import("../src/db");
+    const day = local(0).date;
+    assert.equal(CH.challengeTotal({ count: 365, firstPaise: 100, stepPaise: 100 }), 6679500, "₹1 … ₹365 = ₹66,795");
+    assert.equal(CH.endAfterWeeks("2027-01-01", 365, "day"), "2027-12-31");
+    const daily = { count: 365, firstPaise: 100, stepPaise: 100, start: "2027-01-01", end: "2027-12-31", accountId: null, weekday: "SU" as const, time: "21:00", every: "day" as const };
+    const pd = CH.challengePace(daily, 0, "2027-01-10");
+    assert.equal(pd.weeks, 365);
+    assert.equal(pd.week, 10, "day 10");
+    assert.equal(pd.every, "day");
+    // Two running at once, each with its own reminder.
+    const a = await SVc.createChallenge({ name: "QA two A", count: 100, first: 20, step: 20, start: day, end: CH.endAfterWeeks(day, 52), weekday: "SU", time: "19:00", every: "week" });
+    const b = await SVc.createChallenge({ name: "QA two B 365", count: 365, first: 1, step: 1, start: day, end: CH.endAfterWeeks(day, 365, "day"), weekday: "SU", time: "21:00", every: "day" });
+    const [ra] = await db().select().from(reminders).where(eq(reminders.id, (await db().select().from(savings).where(eq(savings.id, a.id)))[0].reminderId!));
+    const [rb] = await db().select().from(reminders).where(eq(reminders.id, (await db().select().from(savings).where(eq(savings.id, b.id)))[0].reminderId!));
+    assert.notEqual(ra.id, rb.id);
+    assert.match(ra.rrule!, /FREQ=WEEKLY/);
+    assert.match(rb.rrule!, /FREQ=DAILY/);
+    assert.match(rb.title, /today's boxes/);
+    const sums = await SVc.challengeSummaries();
+    assert.ok(sums.some((x) => x.id === a.id) && sums.some((x) => x.id === b.id), "both on Home");
+    await SVc.tickBoxes(b.id, [0, 1, 2]);
+    assert.deepEqual((await SVc.getSaving(b.id))!.challengeStatus!.ticked, [0, 1, 2]);
+    assert.deepEqual((await SVc.getSaving(a.id))!.challengeStatus!.ticked, [], "the other one is untouched");
+    assert.equal((await SVc.getSaving(b.id))!.valuePaise, 600);
+  }
+
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);
 }
 

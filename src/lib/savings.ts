@@ -288,6 +288,7 @@ export const challengeInputSchema = z.object({
   accountId: z.string().uuid().nullish(),
   weekday: z.enum(["MO", "TU", "WE", "TH", "FR", "SA", "SU"]).default("SU"),
   time: z.string().regex(/^\d{2}:\d{2}$/).default("19:00"),
+  every: z.enum(["week", "day"]).default("week"),
 });
 export type ChallengeInput = z.infer<typeof challengeInputSchema>;
 
@@ -300,6 +301,7 @@ const toConfig = (d: ChallengeInput): ChallengeConfig => ({
   accountId: d.accountId || null,
   weekday: d.weekday,
   time: d.time,
+  every: d.every,
 });
 
 /** Boxes already ticked (from the deposits that ticked them). */
@@ -328,17 +330,18 @@ async function syncChallengeReminder(s: Saving) {
   const from = c.start > today() ? c.start : today();
   const days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
   const d0 = new Date(`${from}T00:00:00Z`);
-  const add = (days.indexOf(c.weekday) - d0.getUTCDay() + 7) % 7;
+  const daily = c.every === "day";
+  const add = daily ? 0 : (days.indexOf(c.weekday) - d0.getUTCDay() + 7) % 7;
   const first = new Date(d0.getTime() + add * 86_400_000).toISOString().slice(0, 10);
   const id = await life.upsertReminder(
     s.reminderId,
     {
-      title: `🎯 ${s.name}: tick this week's boxes`,
-      notes: `${fmt(pace.savedPaise)} of ${fmt(pace.totalPaise)} saved · ${c.count - ticked.size} boxes left. Aim for about ${fmt(pace.perWeekPaise)} this week${pace.aheadPaise >= 0 ? ` (you're ${fmt(pace.aheadPaise)} ahead)` : ` (${fmt(-pace.aheadPaise)} behind)`}. Open Money → Savings, type what you can put in, and tick the boxes it suggests.`,
+      title: `🎯 ${s.name}: tick ${daily ? "today's" : "this week's"} boxes`,
+      notes: `${fmt(pace.savedPaise)} of ${fmt(pace.totalPaise)} saved · ${c.count - ticked.size} boxes left. Aim for about ${fmt(pace.perWeekPaise)} ${daily ? "today" : "this week"}${pace.aheadPaise >= 0 ? ` (you're ${fmt(pace.aheadPaise)} ahead)` : ` (${fmt(-pace.aheadPaise)} behind)`}. Open Money → Savings, type what you can put in, and tick the boxes it suggests.`,
       date: first,
       time: c.time,
-      recurrence: "weekly",
-      weekdays: [c.weekday],
+      recurrence: daily ? "daily" : "weekly",
+      weekdays: daily ? [] : [c.weekday],
       interval: 1,
       until: c.end,
       priority: "normal",
@@ -409,7 +412,7 @@ export async function tickBoxes(savingId: string, boxes: number[], opts: { accou
     if (s.reminderId) {
       const { reminders, completions } = await import("@/db");
       const [r] = await db().select().from(reminders).where(eq(reminders.id, s.reminderId));
-      if (r && r.status === "active" && r.dueAt.getTime() - Date.now() < 7 * 86_400_000) {
+      if (r && r.status === "active" && r.dueAt.getTime() - Date.now() < (c.every === "day" ? 1 : 7) * 86_400_000) {
         const [done] = await db().select().from(completions).where(and(eq(completions.reminderId, r.id), eq(completions.occurrenceAt, r.dueAt)));
         if (!done) await import("./scheduler").then((m) => m.completeOccurrence(r.id, r.dueAt, "app"));
       }

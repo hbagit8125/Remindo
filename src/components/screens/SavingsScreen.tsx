@@ -114,13 +114,18 @@ export function SavingsScreen() {
             <ArrowLeftRight className="h-4 w-4" /> Self transfer
             <span className="font-normal text-muted">· between savings &amp; accounts</span>
           </button>
-          {!list.some((x) => x.kind === "challenge") && (
+          {!list.some((x) => x.kind === "challenge") ? (
             <button onClick={() => openChallenge("new")} className="card -mt-2 mb-5 flex w-full items-center gap-3 rounded-2xl bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-transparent p-3.5 text-left hover:bg-raised">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-500/20 text-lg">🎯</span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-semibold">Start a box challenge</span>
-                <span className="block text-xs text-muted">e.g. 100 boxes from ₹20 to ₹2,000 = ₹1,01,000 in a year. Tick any boxes you can afford each week</span>
+                <span className="block text-xs text-muted">e.g. 100 boxes from ₹20 to ₹2,000 = ₹1,01,000 in a year, or ₹1 to ₹365 over 365 days. Tick any boxes you can afford</span>
               </span>
+            </button>
+          ) : (
+            // You can run several at once.
+            <button onClick={() => openChallenge("new")} className={clsx(ghostBtn, "-mt-2 mb-5 flex w-full items-center justify-center gap-2")}>
+              🎯 New box challenge
             </button>
           )}
           <Section title="Your savings">

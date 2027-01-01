@@ -16,6 +16,8 @@ export type ChallengeConfig = {
   /** Weekly reminder: MO…SU and HH:mm. */
   weekday: "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
   time: string;
+  /** How often you put money in (and get the reminder). Older challenges: weekly. */
+  every?: "week" | "day";
 };
 
 export const boxValue = (c: Pick<ChallengeConfig, "firstPaise" | "stepPaise">, i: number) => c.firstPaise + i * c.stepPaise;
@@ -26,7 +28,11 @@ export const PRESETS = [
   { id: "lakh", label: "₹1 lakh · 100 boxes", hint: "₹20 to ₹2,000", count: 100, firstPaise: 2000, stepPaise: 2000 },
   { id: "52week", label: "52-week · ₹50 steps", hint: "₹50 to ₹2,600", count: 52, firstPaise: 5000, stepPaise: 5000 },
   { id: "small", label: "Starter · 100 boxes", hint: "₹10 to ₹1,000", count: 100, firstPaise: 1000, stepPaise: 1000 },
-] as const;
+  { id: "365", label: "365 days · ₹1 steps", hint: "₹1 to ₹365", count: 365, firstPaise: 100, stepPaise: 100, every: "day" },
+] as const satisfies readonly { id: string; label: string; hint: string; count: number; firstPaise: number; stepPaise: number; every?: "week" | "day" }[];
+
+export const periodDays = (c: Pick<ChallengeConfig, "every">) => (c.every === "day" ? 1 : 7);
+export const periodWord = (c: Pick<ChallengeConfig, "every">) => (c.every === "day" ? "day" : "week");
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : Math.abs(a));
 
@@ -69,11 +75,15 @@ export function pickBoxes(open: { i: number; paise: number }[], targetPaise: num
 const DAY = 86_400_000;
 const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
 
-/** Week 1 starts on the start date. How you're doing against an even pace to the end date. */
+/**
+ * Period 1 (week 1, or day 1 for a daily challenge) starts on the start date. How you're doing
+ * against an even pace to the end date. Field names say "week" but mean the challenge's period.
+ */
 export function challengePace(c: ChallengeConfig, savedPaise: number, today: string) {
   const total = challengeTotal(c);
-  const weeks = Math.max(1, Math.ceil((at(c.end) - at(c.start) + DAY) / (7 * DAY)));
-  const week = Math.min(weeks, Math.max(1, Math.floor((at(today) - at(c.start)) / (7 * DAY)) + 1));
+  const len = periodDays(c) * DAY;
+  const weeks = Math.max(1, Math.ceil((at(c.end) - at(c.start) + DAY) / len));
+  const week = Math.min(weeks, Math.max(1, Math.floor((at(today) - at(c.start)) / len) + 1));
   const started = today >= c.start;
   // Whole rupees: "₹1,805 behind", not "₹1,804.62".
   const expected = started ? Math.round((total * week) / weeks / 100) * 100 : 0;
@@ -91,12 +101,13 @@ export function challengePace(c: ChallengeConfig, savedPaise: number, today: str
     aheadPaise: savedPaise - expected,
     /** What to put in each week from now (this one included) to finish on time. */
     perWeekPaise: weeksLeft ? Math.ceil(left / weeksLeft / 100) * 100 : left,
+    every: periodWord(c),
     done: left === 0,
     over: today > c.end,
   };
 }
 
-/** The date `weeks` weeks after `start`, minus a day (52 weeks from Wed → the Tuesday 52 weeks on). */
-export function endAfterWeeks(start: string, weeks: number) {
-  return new Date(at(start) + (weeks * 7 - 1) * DAY).toISOString().slice(0, 10);
+/** The last day of `n` weeks (or days) from `start`: 52 weeks from a Wed → the Tuesday 52 weeks on. */
+export function endAfterWeeks(start: string, n: number, every: "week" | "day" = "week") {
+  return new Date(at(start) + (n * (every === "day" ? 1 : 7) - 1) * DAY).toISOString().slice(0, 10);
 }
