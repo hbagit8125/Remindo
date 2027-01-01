@@ -1881,6 +1881,19 @@ async function main() {
     assert.equal((await SVc.getSaving(b.id))!.valuePaise, 600);
   }
 
+  // ---------------------------------------------------------------- Cash account added once
+  {
+    const MPk = await import("../src/lib/moneyplus");
+    const { accounts: accT } = await import("../src/db");
+    const list1 = await MPk.listAccounts();
+    const cash = list1.filter((a) => a.kind === "cash");
+    assert.ok(cash.length >= 1, "a Cash account is there once you have accounts");
+    // Archive every cash account: it isn't added back.
+    for (const c of cash) await db().update(accT).set({ archived: true }).where(eq(accT.id, c.id));
+    assert.equal((await MPk.listAccounts()).filter((a) => a.kind === "cash").length, 0, "stays gone after you remove it");
+    for (const c of cash) await db().update(accT).set({ archived: false }).where(eq(accT.id, c.id));
+  }
+
   console.log(`\n✓ all checks passed (${sent.length} emails captured)`);
 }
 

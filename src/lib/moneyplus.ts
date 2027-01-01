@@ -40,10 +40,31 @@ export function accountRow(d: z.infer<typeof accountInputSchema>) {
   };
 }
 
+/**
+ * Once you use accounts, a "Cash" one is added (₹0 to start) so cash in hand has a balance and
+ * shows in every "paid with / from" picker. Only once: archive or delete it and it stays gone.
+ */
+async function ensureCashAccount(rows: (typeof accounts.$inferSelect)[]) {
+  if (!rows.length) return null;
+  const { getSetting, setSetting } = await import("./settings");
+  const done = await getSetting<boolean>("cashAccountAdded");
+  if (rows.some((a) => a.kind === "cash")) {
+    // You already keep one: never add another, even if you remove it later.
+    if (!done) await setSetting("cashAccountAdded", true);
+    return null;
+  }
+  if (done) return null;
+  await setSetting("cashAccountAdded", true);
+  const [c] = await db().insert(accounts).values({ name: "Cash", kind: "cash", openingBalancePaise: 0 }).returning();
+  return c;
+}
+
 /** Accounts with current balances (opening + income − expenses ± transfers). */
 export async function listAccounts() {
-  const rows = await db().select().from(accounts).where(eq(accounts.archived, false)).orderBy(asc(accounts.createdAt));
+  let rows = await db().select().from(accounts).where(eq(accounts.archived, false)).orderBy(asc(accounts.createdAt));
   if (!rows.length) return [];
+  const cash = await ensureCashAccount(rows).catch(() => null);
+  if (cash) rows = [...rows, cash];
   const sums = await db()
     .select({
       accountId: transactions.accountId,
